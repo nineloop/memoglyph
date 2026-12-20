@@ -22,6 +22,9 @@ output/
 *.db-journal
 *.db-wal
 *.db-shm
+/file.sqlite*
+/file.service.lock
+/traitements/
 # WAV temporaires (ffmpeg) + caches
 .cache/
 *.wav
@@ -63,6 +66,7 @@ htmlcov/
 # --- Runtime serveur (start.sh / stop.sh / dev.sh) ---
 .memoglyph*.pid
 .memoglyph-ports
+.memoglyph-arret.lock
 # Code d'installation à usage unique (api/auth.py), supprimé à la création du premier compte.
 .memoglyph-installation
 # Traitements en cours (api/jobs.py), lus par stop.sh ; retirés quand plus rien ne tourne.

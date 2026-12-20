@@ -19,7 +19,7 @@ function fmt(seconds: number): string {
 export function MiniPlayer() {
   const { track, playing, erreur, lectureDemandee, currentTime, duration, toggle, seek, close } = useAudio()
   const { t } = useLang()
-  // Visible, il flotte au-dessus du dock : il marque la racine, et la mise en page
+  // Visible, il flotte au bas de la fenêtre : il marque la racine, et la mise en page
   // réserve sa place sous le contenu (`:root[data-lecteur] .app-main`).
   // Ouvrir un document avec audio le charge sans le lancer : le lecteur n'apparaît qu'une fois l'écoute demandée, ou pour dire une erreur.
   const visible = track !== null && (lectureDemandee || erreur)

@@ -72,6 +72,7 @@ public enum Issue: Equatable, Sendable {
     case jetonRefuse
     case introuvable
     case refuse(code: Int, raison: String)
+    case audioTropCourt(minimum: Int, duree: Int)
     case injoignable(String)
     /// Le serveur a déjà cette capture (réponse perdue, renvoi) : la réunion, ou le traitement en cours.
     /// `meetingId` et `projet` : de quoi ouvrir la réunion elle-même.
@@ -83,6 +84,7 @@ public enum Issue: Equatable, Sendable {
         case .jetonRefuse: return "Jeton refusé : créez-en un dans « Appareils », puis reliez à nouveau le compagnon."
         case .introuvable: return "Memoglyph ne connaît pas cette adresse ou ce projet."
         case .refuse(let code, let raison): return "Memoglyph a refusé l'envoi (\(code)) : \(raison)"
+        case .audioTropCourt: return Texte.raison(self, .fr)
         case .injoignable(let raison): return "Memoglyph est injoignable : \(raison)"
         }
     }
@@ -148,8 +150,13 @@ public enum ClientMemoglyph {
 
     /// Réponse de `POST /api/transcribe`. `statut` nil : pas de réponse (`erreur` dit pourquoi).
     public static func lireEnvoi(statut: Int?, corps: Data?, erreur: String?, jeton: String?) -> Issue {
-        if let issue = commune(statut: statut, corps: corps, erreur: erreur, jeton: jeton) { return issue }
         let o = objet(corps)
+        if statut == 422, o?["code"] as? String == "audio.too_short",
+           let params = o?["params"] as? [String: Any], let minimum = params["minimum_seconds"] as? Int,
+           let duree = params["duration_seconds"] as? Double, duree >= 0, duree < Double(minimum) {
+            return .audioTropCourt(minimum: minimum, duree: Int(duree))
+        }
+        if let issue = commune(statut: statut, corps: corps, erreur: erreur, jeton: jeton) { return issue }
         if o?["deja_recue"] as? Bool == true {
             let reunion = (o?["meeting"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let travail = (o?["job_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -225,9 +232,16 @@ public enum ClientMemoglyph {
         let o = objet(corps) ?? [:]
         let captures = (o["traitements"] as? [[String: Any]] ?? []).compactMap { t -> TraitementSuivi? in
             guard let id = t["id"] as? String, !id.isEmpty else { return nil }
+            let projection = t["capture"] as? [String: Any]
+            let depose: Date? = (projection?["depose"] as? Double).flatMap { secondes in
+                secondes.isFinite && secondes > 0 ? Date(timeIntervalSince1970: secondes) : nil
+            }
+            let titreReunion = (projection?["titre_reunion"] as? String).map { masquer($0, jeton: jeton) }
             return TraitementSuivi(id: id, titre: masquer(t["titre"] as? String ?? "", jeton: jeton),
                                    projet: masquer(t["projet_nom"] as? String ?? "", jeton: jeton),
-                                   statut: t["statut"] as? String ?? "")
+                                   statut: t["statut"] as? String ?? "",
+                                   capture: projection.flatMap(EtatCaptureServeur.init), depose: depose,
+                                   titreReunion: titreReunion)
         }
         return .success(Comptes(actifs: (o["actifs"] as? NSNumber)?.intValue ?? 0,
                                 enAttente: (o["en_attente"] as? NSNumber)?.intValue ?? 0, captures: captures))
@@ -257,14 +271,52 @@ public enum ClientMemoglyph {
     }
 }
 
+/// Projection de GET /api/jobs, limitée aux états et aux liens de la capture.
+public enum EtatCaptureServeur: Equatable, Sendable {
+    public enum CompteRendu: String, Sendable {
+        case aFaire = "a_faire", redaction, pret, aRefaire = "a_refaire"
+    }
+
+    case enAttente
+    case transcription(etape: Int?, total: Int?)
+    case aRelancer
+    case indisponible
+    case prete(voixARefaire: Bool, compteRendu: CompteRendu, reunion: String, projet: String)
+
+    init?(_ objet: [String: Any]) {
+        switch objet["transcription"] as? String {
+        case "en_attente": self = .enAttente
+        case "transcription": self = .transcription(etape: objet["etape"] as? Int, total: objet["etapes"] as? Int)
+        case "a_relancer": self = .aRelancer
+        case "indisponible": self = .indisponible
+        case "pret":
+            guard let reunion = objet["meeting_id"] as? String, !reunion.isEmpty,
+                  let projet = objet["project_id"] as? String, !projet.isEmpty else {
+                self = .indisponible
+                return
+            }
+            let compteRendu = (objet["compte_rendu"] as? String).flatMap(CompteRendu.init) ?? .aFaire
+            self = .prete(voixARefaire: objet["voix"] as? String == "a_refaire", compteRendu: compteRendu,
+                          reunion: reunion, projet: projet)
+        default: return nil
+        }
+    }
+}
+
 /// Une capture née de ce jeton, telle que la liste des traitements la décrit.
 public struct TraitementSuivi: Equatable, Sendable {
     public let id: String
     public let titre: String
     public let projet: String
     public let statut: String
-    public init(id: String, titre: String, projet: String, statut: String) {
-        self.id = id; self.titre = titre; self.projet = projet; self.statut = statut
+    public let capture: EtatCaptureServeur?
+    public let depose: Date?
+    public let titreReunion: String?
+    public init(id: String, titre: String, projet: String, statut: String, capture: EtatCaptureServeur? = nil,
+                depose: Date? = nil, titreReunion: String? = nil) {
+        self.id = id; self.titre = titre; self.projet = projet; self.statut = statut; self.capture = capture
+        self.depose = depose
+        self.titreReunion = titreReunion
     }
 }
 
@@ -288,6 +340,9 @@ public struct IssueErreur: Error, Equatable {
 /// Les captures qui attendent un envoi : rien n'est perdu si Memoglyph est arrêté.
 public struct FileRenvoi: Equatable, Codable, Sendable {
     public private(set) var captures: [Capture] = []
+    /// Les WAV conservés localement qui ne sont pas à renvoyer.
+    public private(set) var refus: [String: RefusCapture]?
+
     public init(captures: [Capture] = []) { self.captures = captures }
 
     public mutating func ajouter(_ c: Capture) {
@@ -295,6 +350,12 @@ public struct FileRenvoi: Equatable, Codable, Sendable {
     }
 
     public mutating func retirer(_ fichier: String) { captures.removeAll { $0.fichier == fichier } }
+
+    public mutating func noter(_ refus: RefusCapture, pour fichier: String) {
+        retirer(fichier)
+        if self.refus == nil { self.refus = [:] }
+        self.refus?[fichier] = refus
+    }
 
     public static func lire(_ donnees: Data?) -> FileRenvoi {
         lireOuNil(donnees) ?? FileRenvoi()
@@ -309,10 +370,16 @@ public struct FileRenvoi: Equatable, Codable, Sendable {
     public func donnees() -> Data { (try? JSONEncoder().encode(self)) ?? Data() }
 }
 
+public enum RefusCapture: Equatable, Codable, Sendable {
+    case muette
+    case tropCourte(minimum: Int, duree: Int)
+}
+
 /// Choix d'un processus en Replay : un par PID, jamais tout un service partagé.
 public struct Candidat: Equatable, Sendable {
     public let processus: ProcessusDecrit
-    public let libelle: String
+    public let nom: String
+    public var libelle: String { "\(nom) (PID \(processus.pid))" }
 }
 
 public enum ChoixReplay {
@@ -324,7 +391,7 @@ public enum ChoixReplay {
                 .filter { !$0.0.isEmpty && p.identifiant.lowercased().hasPrefix($0.0.lowercased() + ".") }
                 .max { $0.0.count < $1.0.count }?.1
             let nom = parent.map { "\($0) · \(p.nom)" } ?? p.nom
-            return Candidat(processus: p, libelle: "\(nom) (PID \(p.pid))")
+            return Candidat(processus: p, nom: nom)
         }
     }
 

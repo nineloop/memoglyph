@@ -1,5 +1,7 @@
 # Gabarits de compte-rendu — ce que le modèle reçoit et ce qu'il doit rendre
 
+Ce document décrit le point d’entrée `report.make_report`. Le [guide des fonctionnalités](fonctionnalites.md) décrit le parcours de rédaction depuis une réunion.
+
 Ce document décrit la génération d'un compte-rendu, de bout en bout, pour
 quelqu'un qui ne connaît pas le code. Il répond à quatre questions : comment
 Memoglyph choisit un gabarit, ce que le modèle reçoit, ce qu'il doit produire,

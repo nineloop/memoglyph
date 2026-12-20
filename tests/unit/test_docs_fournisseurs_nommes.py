@@ -1,3 +1,5 @@
+# Conserve la consigne de redémarrage après un changement de clé de fournisseur.
+# La mise à jour des guides v1.4 rétablit la phrase couverte par la garde.
 """La documentation d'OpenRouter et de Groq : variables, phrase de redémarrage, politiques de données.
 
 Les liens de politique de données sont ceux des pages LUES pendant la recherche, cités sans jugement ; pour ce que les pages lues
@@ -21,7 +23,7 @@ def _lire(chemin: str) -> str:
 
 
 @pytest.mark.parametrize("variable", VARIABLES)
-# `SPEC.md` est exporté mais hors des chemins qui relancent la CI (`test_ci_workflow`) : un test ne le lit donc pas.
+# Le tableau de configuration et le fichier d’exemple documentent les variables utilisables.
 @pytest.mark.parametrize("fichier", [".env.example", "docs/configuration.md"])
 def test_chaque_variable_est_documentee_la_ou_les_autres_le_sont(fichier, variable) -> None:
     assert variable in _lire(fichier)

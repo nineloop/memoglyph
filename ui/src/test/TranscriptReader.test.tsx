@@ -1,3 +1,5 @@
+// Le lecteur délègue le clic à la réunion sans lancer lui-même le traitement.
+// Le contrôle porte sur l’unique route restante depuis le retrait de l’appel synchrone.
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -6,7 +8,7 @@ import { LangProvider } from '../components/LangProvider'
 import { TranscriptReader } from '../components/TranscriptReader'
 import { AudioProvider } from '../audio/AudioProvider'
 import { MiniPlayer } from '../audio/MiniPlayer'
-import { getTranscript, makeReport } from '../api'
+import { getTranscript, lancerCompteRendu } from '../api'
 
 
 vi.mock('../api', async (importOriginal) => {
@@ -14,14 +16,14 @@ vi.mock('../api', async (importOriginal) => {
   return {
     ...actual,
     getTranscript: vi.fn(),
-    makeReport: vi.fn(),
+    lancerCompteRendu: vi.fn(),
   }
 })
 
 
 beforeEach(() => {
   vi.mocked(getTranscript).mockReset()
-  vi.mocked(makeReport).mockReset()
+  vi.mocked(lancerCompteRendu).mockReset()
 })
 
 
@@ -59,7 +61,7 @@ it('l\'action du compte rendu est celle que la réunion fournit : un clic la dé
   await user.click(screen.getByRole('button', { name: 'Rédiger le compte rendu' }))
 
   expect(action).toHaveBeenCalledTimes(1)
-  expect(makeReport).not.toHaveBeenCalled()       // plus d'appel synchrone depuis le lecteur : le panneau « Régénérer » est le seul chemin
+  expect(lancerCompteRendu).not.toHaveBeenCalled()
 })
 
 

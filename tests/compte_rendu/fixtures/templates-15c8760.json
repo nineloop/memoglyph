@@ -1,0 +1,248 @@
+{
+  "source": "core/templates.py, commit 15c8760",
+ "sha256": "fe3f939a69fcfcc9188edacdcc7c344481b84afe0ec4952f45d2f225c2d3f070",
+ "genres": [
+  "generique",
+  "analyse_sportive",
+  "interview",
+  "projet",
+  "steerco",
+  "entretien_embauche",
+  "webinar",
+  "keynote",
+  "town_hall",
+  "internal_briefing"
+ ],
+ "commitment_genres": [
+  "projet",
+  "steerco"
+ ],
+ "libelles": {
+  "generique": "générique",
+  "analyse_sportive": "analyse sportive",
+  "interview": "interview",
+  "projet": "réunion de projet",
+  "steerco": "comité de pilotage",
+  "entretien_embauche": "entretien d'embauche",
+  "webinar": "webinaire",
+  "keynote": "keynote",
+  "town_hall": "réunion plénière interne",
+  "internal_briefing": "briefing interne"
+ },
+ "definitions": {
+  "generique": {
+   "fr": "tout enregistrement qui n'entre dans aucune autre catégorie, ou en cas de doute",
+   "en": "any recording that fits no other category, or when in doubt"
+  },
+  "interview": {
+   "fr": "un animateur interroge une ou plusieurs personnes (entretien, podcast)",
+   "en": "a host questions one or more people (interview, podcast)"
+  },
+  "projet": {
+   "fr": "réunion de travail d'une équipe : décisions, actions, avancement d'un projet, conception d'un produit",
+   "en": "a team working meeting: decisions, actions, project progress, product design"
+  },
+  "steerco": {
+   "fr": "comité de pilotage : point d'avancement formel devant des décideurs, arbitrages",
+   "en": "steering committee: a formal progress review in front of decision makers, trade-offs"
+  },
+  "entretien_embauche": {
+   "fr": "entretien d'embauche : une personne est évaluée pour un poste",
+   "en": "job interview: a person is assessed for a position"
+  },
+  "webinar": {
+   "fr": "présentation en ligne à un public, avec questions",
+   "en": "an online presentation to an audience, with questions"
+  },
+  "keynote": {
+   "fr": "conférence ou présentation devant un public",
+   "en": "a talk or presentation in front of an audience"
+  },
+  "town_hall": {
+   "fr": "réunion plénière : la direction s'adresse à toute l'organisation",
+   "en": "town hall: management addresses the whole organisation"
+  },
+  "internal_briefing": {
+   "fr": "briefing interne court : une information transmise à une équipe",
+   "en": "short internal briefing: information passed to a team"
+  },
+  "analyse_sportive": {
+   "fr": "commentaire ou débat sur un sport : matchs, joueurs, entraîneurs, saisons, résultats sportifs",
+   "en": "commentary or debate about a sport: matches, players, coaches, seasons, sporting results"
+  }
+ },
+ "questions": {
+  "analyse_sportive": {
+   "fr": [
+    "De quel événement ou sujet parle-t-on, quand, et dans quel contexte antérieur cela s'inscrit-il (situation de départ, historique rappelé) ? Ne reprends que ce qui est dit.",
+    "Quels faits, résultats, dates, scores, titres ou records sont établis par les intervenants ? N'ajoute aucun chiffre qui ne soit pas prononcé dans la transcription.",
+    "Quelles personnes sont nommées, et à quel titre (joueurs, entraîneurs, dirigeants, successeurs…) ? S'il n'y en a aucune, réponds « aucune ».",
+    "Quelles réussites et quels échecs sont évoqués, et dans quelles circonstances (adversaire, compétition, manière) ?",
+    "Quels choix marquants ou affaires sont rapportés (sélection, discipline, épisodes hors-terrain) ? S'il n'y en a aucun, réponds « aucun ».",
+    "Quelle méthode, quel style de jeu ou quelle approche sont décrits ou critiqués ? S'il n'y en a aucun, réponds « aucun ».",
+    "Quels jugements ou appréciations chaque intervenant défend-il, et sur qui ou quoi ? S'ils divergent, sur quels points ?",
+    "Quelles attentes, prédictions ou perspectives d'avenir sont exprimées, et par qui ? S'il n'y en a aucune, réponds « aucune »."
+   ],
+   "en": [
+    "Which event or topic is being discussed, when, and in what prior context does it sit (starting situation, history recalled)? Report only what is said.",
+    "Which facts, results, dates, scores, titles or records do the speakers establish? Do not add any figure that is not spoken in the transcript.",
+    "Which people are named, and in what capacity (players, coaches, officials, successors…)? If there are none, answer \"none\".",
+    "Which successes and failures are mentioned, and in what circumstances (opponent, competition, manner)?",
+    "Which notable choices or affairs are reported (selection, discipline, off-field episodes)? If there are none, answer \"none\".",
+    "Which method, playing style or approach is described or criticised? If there is none, answer \"none\".",
+    "Which judgements or assessments does each speaker defend, and about whom or what? If they diverge, on which points?",
+    "Which expectations, predictions or future prospects are expressed, and by whom? If there are none, answer \"none\"."
+   ]
+  },
+  "interview": {
+   "fr": [
+    "Qui mène l'entretien et qui répond, si le dialogue permet de l'établir ? Si ce n'est pas déterminable, dis-le plutôt que de deviner.",
+    "Quels sujets sont abordés ?",
+    "Quelles affirmations notables la personne interrogée fait-elle ?",
+    "Quelles anecdotes ou expériences personnelles raconte-t-elle ?",
+    "Quels conseils, enseignements ou recommandations la personne interrogée partage-t-elle ? S'il n'y en a aucun, réponds « aucun ».",
+    "Des annonces sont-elles faites (projet, date, sortie) ? S'il n'y en a aucune, réponds « aucune »."
+   ],
+   "en": [
+    "Who conducts the interview and who answers, if the dialogue makes it clear? If it cannot be determined, say so rather than guessing.",
+    "Which topics are covered?",
+    "Which notable claims does the interviewee make?",
+    "Which anecdotes or personal experiences do they recount?",
+    "Which advice, lessons, or recommendations does the interviewee share? If none, answer \"none\".",
+    "Are any announcements made (project, date, release)? If there are none, answer \"none\"."
+   ]
+  },
+  "projet": {
+   "fr": [
+    "Quels sujets ont été traités ?",
+    "Quelles décisions ont été ADOPTÉES ? Une option discutée sans être retenue n'est pas une décision. Si rien n'a été acté, réponds « aucune ».",
+    "Quelqu'un s'est-il engagé explicitement à faire une tâche, ou s'est-il vu assigner clairement une tâche ? Ne nomme la personne que si le dialogue le dit. Si personne ne s'est engagé, réponds « personne ».",
+    "Quels jalons, livrables ou dates limites sont annoncés ? S'il n'y en a aucun, réponds « aucun ».",
+    "Quelles questions restent ouvertes ou non tranchées ?",
+    "Quels blocages, risques ou dépendances sont mentionnés ? S'il n'y en a aucun, réponds « aucun »."
+   ],
+   "en": [
+    "Which topics were covered?",
+    "Which decisions were ADOPTED? An option discussed but not retained is not a decision. If nothing was settled, answer \"none\".",
+    "Did anyone explicitly commit to a task, or was anyone clearly assigned one? Name the person only if the dialogue says so. If nobody committed, answer \"nobody\".",
+    "Which milestones, deliverables or deadlines are announced? If none, answer \"none\".",
+    "Which questions remain open or unsettled?",
+    "Which blockers, risks or dependencies are mentioned? If none, answer \"none\"."
+   ]
+  },
+  "steerco": {
+   "fr": [
+    "Quel état d'avancement est présenté ?",
+    "Quels écarts par rapport au plan sont signalés (délai, budget, périmètre) ? Ne reprends que les chiffres prononcés. S'il n'y en a aucun, réponds « aucun ».",
+    "Quels arbitrages ont été RENDUS ? Une option débattue sans trancher n'est pas un arbitrage. Si rien n'a été tranché, réponds « aucun ».",
+    "Quelles demandes d'approbation, de budget complémentaire ou d'arbitrage futur sont soumises au comité ? S'il n'y en a aucune, réponds « aucune ».",
+    "Quels risques ou alertes sont remontés, et quelle suite leur est donnée ?",
+    "Quels engagements explicites ont été pris, et par qui si le dialogue le dit ? Si personne ne s'est engagé, réponds « aucun »."
+   ],
+   "en": [
+    "What progress status is presented?",
+    "Which deviations from plan are reported (schedule, budget, scope)? Use only the figures actually spoken. If there are none, answer \"none\".",
+    "Which trade-offs were SETTLED? An option debated without a ruling is not a decision. If nothing was settled, answer \"none\".",
+    "Which requests for approval, additional budget, or future trade-offs are submitted to the committee? If none, answer \"none\".",
+    "Which risks or alerts are raised, and what follow-up is given?",
+    "Which explicit commitments were made, and by whom if the dialogue says so? If nobody committed, answer \"none\"."
+   ]
+  },
+  "entretien_embauche": {
+   "fr": [
+    "De quel poste et de quel contexte s'agit-il, si c'est dit ?",
+    "Quel parcours et quelles expériences la personne décrit-elle ?",
+    "Quelles compétences sont évoquées, et avec quels exemples concrets ?",
+    "Quelles questions la personne interrogée pose-t-elle de son côté ? Si elle n'en pose aucune, réponds « aucune ».",
+    "Quels éléments pratiques sont abordés (disponibilité, calendrier annoncé) ? S'il n'y en a aucun, réponds « aucun ». N'émets aucune appréciation sur la candidature : rapporte seulement ce qui est dit."
+   ],
+   "en": [
+    "Which role and context are discussed, if stated?",
+    "Which background and experience does the person describe?",
+    "Which skills are mentioned, and with which concrete examples?",
+    "Which questions does the interviewee ask in return? If none, answer \"none\".",
+    "Which practical points are covered (availability, timeline mentioned)? If none, answer \"none\". Do not assess the candidate: report only what is said."
+   ]
+  },
+  "webinar": {
+   "fr": [
+    "Quel est le sujet, et qui présente si c'est dit ?",
+    "Quels points sont exposés, et dans quel ordre ?",
+    "Quelles démonstrations, exemples ou données sont montrés ?",
+    "Quelles questions le public pose-t-il, et quelles réponses reçoit-il ? S'il n'y a pas de session de questions, réponds « aucune ».",
+    "Quelles ressources ou suites sont annoncées ? S'il n'y en a aucune, réponds « aucune »."
+   ],
+   "en": [
+    "What is the topic, and who presents if stated?",
+    "Which points are presented, and in what order?",
+    "Which demos, examples or data are shown?",
+    "Which questions does the audience ask, and what answers do they get? If there is no Q&A, answer \"none\".",
+    "Which resources or follow-ups are announced? If none, answer \"none\"."
+   ]
+  },
+  "keynote": {
+   "fr": [
+    "Quelle est la thèse principale défendue ?",
+    "Quels arguments et quelles preuves sont avancés à l'appui ?",
+    "Quelles annonces sont faites ? S'il n'y en a aucune, réponds « aucune ».",
+    "Quels moments ou formules marquants ressortent ?",
+    "À quel public l'intervention s'adresse-t-elle, si c'est dit ?"
+   ],
+   "en": [
+    "What is the main thesis being argued?",
+    "Which arguments and evidence support it?",
+    "Which announcements are made? If none, answer \"none\".",
+    "Which standout moments or phrases emerge?",
+    "Which audience is the talk addressed to, if stated?"
+   ]
+  },
+  "town_hall": {
+   "fr": [
+    "Quel est l'objectif de cette réunion collective, et à quel public s'adresse-t-elle si c'est dit ?",
+    "Quelles orientations, nouvelles ou évolutions importantes sont présentées ?",
+    "Quelles politiques ou quels processus sont expliqués ou clarifiés ? Ne rapporte que ce qui est explicitement dit.",
+    "Quelles questions le public pose-t-il, et quelles réponses reçoit-il ? S'il n'y a pas de questions, réponds « aucune ».",
+    "Quelles ressources, quels rappels ou quels rendez-vous sont mentionnés ? S'il n'y en a aucun, réponds « aucun »."
+   ],
+   "en": [
+    "What is the purpose of this collective meeting, and which audience is it addressed to if stated?",
+    "Which directions, news, or important changes are presented?",
+    "Which policies or processes are explained or clarified? Report only what is explicitly stated.",
+    "Which questions does the audience ask, and which answers are given? If there are no questions, answer \"none\".",
+    "Which resources, reminders, or upcoming gatherings are mentioned? If none, answer \"none\"."
+   ]
+  },
+  "internal_briefing": {
+   "fr": [
+    "Quel est le contexte et l'objectif de ce briefing, et à qui s'adresse-t-il ?",
+    "Quelles règles, procédures ou consignes opérationnelles sont expliquées ?",
+    "Quelles raisons, contraintes ou limites sont données pour les justifier ?",
+    "Quels cas particuliers ou exceptions sont explicitement mentionnés ? S'il n'y en a aucun, réponds « aucun ».",
+    "Qui est le point de contact référent ou quel est le canal d'escalade désigné en cas de problème ? S'il n'y en a aucun, réponds « aucun ».",
+    "Quelles questions sont posées, quelles réponses sont données et quels points restent incertains ? S'il n'en reste aucun, dis-le."
+   ],
+   "en": [
+    "What is the context and purpose of this briefing, and who is it for?",
+    "Which operational rules, procedures, or instructions are explained?",
+    "Which reasons, constraints, or limits are given to justify them?",
+    "Which special cases or exceptions are explicitly mentioned? If none, answer \"none\".",
+    "Who is the designated reference contact or escalation channel in case of issue? If none, answer \"none\".",
+    "Which questions are asked, which answers are given, and which points remain uncertain? If none remain, say so."
+   ]
+  },
+  "generique": {
+   "fr": [
+    "De quoi parle cet enregistrement ?",
+    "Quels sont les 3 à 5 points principaux ?",
+    "Quelles suites ou perspectives sont évoquées ? S'il n'y en a aucune, réponds « aucune ».",
+    "Qu'y a-t-il d'important à retenir ?"
+   ],
+   "en": [
+    "What is this recording about?",
+    "What are the 3 to 5 main points?",
+    "Which follow-ups or outlooks are mentioned? If none, answer \"none\".",
+    "What is important to remember?"
+   ]
+  }
+ }
+}

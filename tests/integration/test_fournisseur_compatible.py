@@ -19,7 +19,6 @@ from api import main as api_main
 from core import config, docid, ecl, library, llm, llm_compatible, pricing_official, projects, semantic
 from core import sensitivity, usage_cost
 from core.config import EMBED_DIM
-from core.experimental import profiles
 from tests.conftest import COMPTE_DE_TEST
 
 pytestmark = pytest.mark.integration
@@ -242,11 +241,9 @@ def test_un_ultra_confidentiel_ne_part_pas_vers_un_serveur_compatible_distant(co
 
 # ---------- Précision, profil, coût ----------
 
-def test_aucune_precision_profil_prudent_et_cout_non_tarife(configure, monkeypatch) -> None:
+def test_aucune_precision_et_cout_non_tarife(configure, monkeypatch) -> None:
     assert not hasattr(ecl, "taux") and not hasattr(ecl, "TAUX")
     monkeypatch.setattr(config, "COMPATIBLE_BASE_URL", "http://10.20.30.40:8000/v1")
-    assert profiles.resolve("compatible") is profiles.CONSERVATIVE, "prudent, même hors de la machine"
-    assert profiles.resolve("openai") is profiles.LARGE_CONTEXT
     catalogue = [*pricing_official.OFFICIAL_RATES, *pricing_official.RATES_TO_CONFIRM,
                  *pricing_official.LOCAL_ASSUMPTIONS]
     assert not [e for e in catalogue if e.get("provider") == "compatible"], "aucun tarif inventé"

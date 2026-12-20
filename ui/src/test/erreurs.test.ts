@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { ErreurAvecCode, ErreurHttp, EnvoiRefuseError, getCloudUltra, lancerCompteRendu, submitTranscribe } from '../api'
+import { ErreurAvecCode, ErreurHttp, EnvoiRefuseError, getCloudUltra, lancerCompteRendu, relancerTraitement, submitTranscribe } from '../api'
 import type { TranscribeOptions } from '../api'
 import { phraseDErreur } from '../lib/erreurs'
 import { translate } from '../lib/i18n'
@@ -15,6 +15,24 @@ function serveurRepond(statut: number, corps: unknown) {
   const texte = typeof corps === 'string' ? corps : JSON.stringify(corps)
   vi.stubGlobal('fetch', vi.fn(async () => new Response(texte, { status: statut })))
 }
+
+it('traduit le même refus audio au dépôt et en relance à partir des durées de l’API', async () => {
+  const options = { engine: 'whisper', language: 'fr', destinationProjectId: 'p' } as unknown as TranscribeOptions
+  const corps = { detail: 'Phrase du serveur', code: 'audio.too_short', params: { minimum_seconds: 180, duration_seconds: 72 } }
+  serveurRepond(422, corps)
+  const depot = await submitTranscribe(new File(['audio'], 'reunion.wav'), options).catch((e: unknown) => e)
+  const relance = await relancerTraitement('traitement').catch((e: unknown) => e)
+  expect(depot).toBeInstanceOf(EnvoiRefuseError)
+  expect(relance).toBeInstanceOf(ErreurHttp)
+  for (const erreur of [depot, relance]) {
+    expect(phraseDErreur(traducteur('fr'), 'fr', erreur, 'REPLI')).toBe(
+      'Enregistrement trop court : il faut au moins 3 minutes pour le transcrire. Celui-ci dure 1 min 12 s.',
+    )
+    expect(phraseDErreur(traducteur('en'), 'en', erreur, 'FALLBACK')).toBe(
+      'Recording too short: it needs at least 3 minutes to be transcribed. This one lasts 1 min 12 s.',
+    )
+  }
+})
 
 
 // ---------- la phrase d'une erreur ----------

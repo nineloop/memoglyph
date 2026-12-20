@@ -1,7 +1,7 @@
 # Sauvegarder et restaurer Memoglyph
 
-Tout Memoglyph tient dans sa racine de données, le dossier du dépôt. Une sauvegarde
-complète, c'est quatre éléments ; `tools/sauvegarder.py` les copie et les remet.
+Les données de Memoglyph sont dans sa racine de données, le dossier du clone ou de l’archive extraite.
+`tools/sauvegarder.py` copie et restaure les données décrites ci-dessous.
 
 ## Le périmètre
 
@@ -9,16 +9,18 @@ complète, c'est quatre éléments ; `tools/sauvegarder.py` les copie et les rem
 |---|---|---|
 | `output/` | les réunions en Markdown, qui font foi ; l'audio archivé (`.audio/`) ; les manifestes de projets ; les faits de l'ECL (`.ecl/`) et leurs versions ; la corbeille | non |
 | `index.db` | l'index de recherche, l'index sémantique **et le registre des voix** (noms donnés aux voix, empreintes) | l'index se reconstruit depuis `output/`, **pas le registre des voix** |
-| `auth.db` | les comptes, les sessions, les jetons d'appareil, les partages | non : la perdre perd tous les comptes et tous les jetons |
+| `auth.db` | les comptes, leurs réglages, les sessions, les jetons d'appareil, les partages | non : la perdre perd tous les comptes et tous les jetons |
 | `usage.db` | le suivi d'usage et de coût (onglet Usage) | non |
+| `file.sqlite`, `traitements/` | la file d’attente, les fichiers reçus gardés et les points de reprise | non |
+| `.cache/uploads/`, relevé d’arrêt de la v1.3.1 | les anciens envois encore sur disque, et le relevé s’il existe encore lors de la sauvegarde | non |
 
 Ne se sauvegardent pas :
 
 - `.env`, qui porte vos clés d'API : gardez-le à part, dans un gestionnaire de mots de
   passe plutôt que dans une sauvegarde de fichiers ;
 - les caches de modèles (Hugging Face, MLX) : ils se téléchargent à nouveau ;
-- `.cache/`, les journaux, les fichiers `.memoglyph-*` (ports, processus, code
-  d'installation) : ils appartiennent à une exécution, pas aux données ;
+- le cache de calcul, les journaux et les autres fichiers `.memoglyph-*`
+  (ports, processus, code d’installation) ;
 - `inputs/`, si vous y gardez vos médias d'origine : l'audio utile à la relecture est déjà
   archivé dans `output/.audio/`. Sauvegardez-le à part si vous tenez aux originaux.
 

@@ -2,6 +2,23 @@
 
 All notable changes to Memoglyph are documented in this file. Versions are listed from the most recent to the oldest; dates use the ISO 8601 format.
 
+## v1.4.0 (2026-12-20)
+
+### Summary
+In Transcribe, you can import recordings at least three minutes long. Cohere transcribes locally by default. Inkling writes local reports from the meeting page.
+
+### Changes
+- Transcribe brings uploads, settings and progress together. Whisper is still available in Services. Online transcription with Mistral requires an explicit choice.
+- When writing or regenerating a report, you can choose where it runs. OVHcloud AI Endpoints can be configured as an online service. Assistant keeps its own setting.
+- The companion's Record menu groups calls and replays and shows which captures need attention. A notification can open the meeting when its transcript and speaker labels are ready. The Edit menu lets you paste the token when linking the companion.
+- The processing queue retains uploaded files and lets you resume interrupted uploads. The installation guide describes updates and backups.
+- The report API uses `POST /api/transcript/{name}/report/jobs` and returns a job ID. The local writing engine uses `mlx-vlm` and `llguidance`.
+- For meetings 55 minutes and longer, citations may join distant passages or have timestamps off by 30 seconds to 3 minutes. The evaluation found no invented facts. Check citations and summaries before sharing.
+
+### Removed
+- The synchronous `POST /api/transcript/{name}/report` endpoint has been removed.
+- The original design document was removed from the release. Current documentation is in `docs/`.
+
 ## v1.3.1 (2026-11-15)
 
 Update of the interface dependencies in `ui/package-lock.json` (Vite, Vitest, PostCSS and their own dependencies): `npm audit` reported seven known vulnerabilities on v1.3.0 and none after this update. The application code is unchanged.

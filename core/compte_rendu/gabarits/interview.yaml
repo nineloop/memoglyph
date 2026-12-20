@@ -1,0 +1,42 @@
+# Gabarit de compte rendu. Les rubriques sans éléments peuvent rester vides.
+id: interview
+version: 2
+langue: fr
+genre: interview
+description: "Un animateur interroge une ou plusieurs personnes (entretien, podcast)."
+
+consigne: >-
+  Tu rédiges le compte rendu d'une interview en français, à partir de sa transcription horodatée
+  (une ligne par réplique, au format [hh:mm:ss] S1 : texte ; la transcription automatique contient des erreurs de mots ;
+  chaque ligne porte l'étiquette de son locuteur (S1, S2…), qui n'est pas un prénom). Réponds en JSON selon le schéma, une rubrique par question :
+  {questions}
+  Règles : (1) chaque élément porte l'horodatage exact (hh:mm:ss) de la ligne où il est dit, recopié tel quel ;
+  (2) n'écris que ce que la transcription dit ; (3) si la réponse à une question est « aucun », laisse la liste vide ;
+  (4) le résumé fait 5 à 8 phrases.
+
+resume: true
+rubriques:
+  - id: roles
+    titre: Qui interroge, qui répond
+    question: "Qui mène l'entretien et qui répond, si le dialogue permet de l'établir ? Si ce n'est pas déterminable, dis-le plutôt que de deviner."  # templates.py, interview, fr[0]
+    champs: [texte, horodatage]
+  - id: sujets
+    titre: Sujets abordés
+    question: "Quels sujets sont abordés ?"  # templates.py, interview, fr[1]
+    champs: [texte, horodatage]
+  - id: affirmations
+    titre: Affirmations notables
+    question: "Quelles affirmations notables la personne interrogée fait-elle ?"  # templates.py, interview, fr[2]
+    champs: [texte, horodatage]
+  - id: anecdotes
+    titre: Anecdotes et expériences
+    question: "Quelles anecdotes ou expériences personnelles raconte-t-elle ?"  # templates.py, interview, fr[3]
+    champs: [texte, horodatage]
+  - id: conseils
+    titre: Conseils et enseignements
+    question: "Quels conseils, enseignements ou recommandations la personne interrogée partage-t-elle ? S'il n'y en a aucun, réponds « aucun »."  # templates.py, interview, fr[4]
+    champs: [texte, horodatage]
+  - id: annonces
+    titre: Annonces
+    question: "Des annonces sont-elles faites (projet, date, sortie) ? S'il n'y en a aucune, réponds « aucune »."  # templates.py, interview, fr[5]
+    champs: [texte, horodatage]

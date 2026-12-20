@@ -169,7 +169,9 @@ def test_l_invite_ne_modifie_rien(bibliotheque) -> None:
             bruno.patch("/api/transcript/clients.md/sensitivity", params=p, json={"sensitivity": "standard"}),
             bruno.patch("/api/transcript/clients.md/project", params=p,
                         json={"destination_project_id": clients}),
-            bruno.post("/api/transcript/clients.md/report", params=p, json={}),
+            # La portée reçue reste en lecture seule pour le dépôt de rédaction.
+            # /report/jobs remplace la route synchrone dans la matrice des refus 404.
+            bruno.post("/api/transcript/clients.md/report/jobs", params=p, json={}),
             bruno.get("/api/transcript/clients.md/archive-plan", params=p),
             bruno.get("/api/transcript/clients.md/finops", params=p),
         ):
@@ -306,3 +308,22 @@ def test_un_partage_qui_n_est_pas_au_compte_porte_son_code(bibliotheque) -> None
     partage = partager(alice, "projet", bibliotheque["clients"].id).json()["partage"]
     corps = _refus_code(bruno.delete(f"/api/partages/{partage['id']}"), 404, "share.unknown")
     assert corps["detail"] == "Partage introuvable"
+
+
+def test_le_type_du_projet_est_lisible_par_le_proprietaire_et_l_invite(bibliotheque) -> None:
+    alice, bruno, carole = connecte("alice"), connecte("bruno"), connecte("carole")
+    creation = alice.post("/api/projects", json={"name": "Comité", "genre": "steerco"})
+    assert creation.status_code == 200 and creation.json()["genre"] == "steerco"
+    comite = creation.json()["id"]
+    assert next(p["genre"] for p in alice.get("/api/projects").json() if p["id"] == comite) == "steerco"
+    assert "genre" in creation.json()
+
+    partage = alice.post("/api/partages", json={"type": "projet", "cible": comite, "invite": "bruno"})
+    assert partage.status_code == 201 and partage.json()["partage"]["genre"] == "steerco"
+    assert [p["genre"] for p in bruno.get("/api/partages").json()["recus"]] == ["steerco"]
+    assert all(p["id"] != comite for p in bruno.get("/api/projects").json())
+    assert carole.get("/api/partages").json()["recus"] == []
+    changement = f"/api/projects/{comite}"
+    assert bruno.patch(changement, json={"genre": "webinar"}).status_code == 404
+    assert alice.patch(changement, json={"genre": "webinar"}).json() == {"id": comite, "genre": "webinar"}
+    assert [p["genre"] for p in bruno.get("/api/partages").json()["recus"]] == ["webinar"]

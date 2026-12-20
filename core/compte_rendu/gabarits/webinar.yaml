@@ -1,0 +1,39 @@
+# Gabarit de compte rendu. Les rubriques sans éléments peuvent rester vides.
+id: webinar
+version: 3
+langue: fr
+genre: webinar
+description: "Présentation en ligne à un public, avec questions."
+
+consigne: >-
+  Tu rédiges le compte rendu d'un webinaire en français, à partir de sa transcription horodatée
+  (une ligne par réplique, au format [hh:mm:ss] S1 : texte ; la transcription automatique contient des erreurs de mots ;
+  chaque ligne porte l'étiquette de son locuteur (S1, S2…), qui n'est pas un prénom). Réponds en JSON selon le schéma, une rubrique par question :
+  {questions}
+  Règles : (1) chaque élément porte l'horodatage exact (hh:mm:ss) de la ligne où il est dit, recopié tel quel ;
+  (2) n'écris que ce que la transcription dit ; (3) si la réponse à une question est « aucun », laisse la liste vide ;
+  (4) le résumé fait 5 à 8 phrases ;
+  (5) pour une question du public, « texte » est la question et « reponse » la réponse reçue ; s'il n'y a pas de réponse, « reponse » est une chaîne vide.
+
+resume: true
+rubriques:
+  - id: sujet
+    titre: Sujet et présentateur
+    question: "Quel est le sujet, et qui présente si c'est dit ?"  # templates.py, webinar, fr[0]
+    champs: [texte, horodatage]
+  - id: points
+    titre: Points exposés
+    question: "Quels points sont exposés, et dans quel ordre ?"  # templates.py, webinar, fr[1]
+    champs: [texte, horodatage]
+  - id: demonstrations
+    titre: Démonstrations et données
+    question: "Quelles démonstrations, exemples ou données sont montrés ?"  # templates.py, webinar, fr[2]
+    champs: [texte, horodatage]
+  - id: questions_public
+    titre: Questions du public
+    question: "Quelles questions le public pose-t-il, et quelles réponses reçoit-il ? S'il n'y a pas de session de questions, réponds « aucune »."  # templates.py, webinar, fr[3]
+    champs: [texte, reponse, horodatage]
+  - id: ressources
+    titre: Ressources et suites
+    question: "Quelles ressources ou suites sont annoncées ? S'il n'y en a aucune, réponds « aucune »."  # templates.py, webinar, fr[4]
+    champs: [texte, horodatage]

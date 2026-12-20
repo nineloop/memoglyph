@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "Le compagnon enregistre votre voix à votre demande pendant un appel pour que Memoglyph puisse la transcrire.";
+"NSAudioCaptureUsageDescription" = "Le compagnon enregistre le son des applications à votre demande pour que Memoglyph puisse le transcrire.";

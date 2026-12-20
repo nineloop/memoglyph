@@ -3,7 +3,7 @@
 # (anglais) et README.fr.md (français) ; les modifier à la main n'a aucun effet durable.
 # `version` égale la première entrée de CHANGELOG.md (un test le vérifie) et s'affiche par {{version}}.
 # `regles_strictes: true` : coupe d'un paragraphe par ligne, ton, longueur et attribution sont imposés.
-version: v1.3.1
+version: v1.4.0
 regles_strictes: true
 langues:
 - en
@@ -47,7 +47,7 @@ rubriques:
     fr: 08-developper.md
 captures:
   bibliotheque:
-    corpus_ami: true
+    corpus_ami: false
     chemin:
       en: docs/assets/screenshots/library.png
       fr: docs/assets/screenshots/library-fr.png
@@ -63,13 +63,13 @@ captures:
       en: docs/assets/screenshots/transcribe.png
       fr: docs/assets/screenshots/transcribe-fr.png
     alt:
-      en: 'The Transcribe screen: the processing settings (local or online, spoken language, document sensitivity), a file drop area, the project to save to, and the processing steps'
-      fr: 'L''écran Transcrire : les réglages du traitement (local ou en ligne, langue parlée, sensibilité du document), la zone de dépôt du fichier, le projet de destination et les étapes du traitement'
+      en: 'The Transcribe screen with transcription settings, a file drop area, the destination project, and the processing steps'
+      fr: 'L’écran Transcrire avec les réglages de transcription, la zone de dépôt, le projet de destination et les étapes du traitement'
     legende:
-      en: 'The Transcribe screen: processing settings, file, project and processing steps.'
-      fr: 'L''écran Transcrire : réglages du traitement, fichier, projet et étapes du traitement.'
+      en: 'The Transcribe screen shows the transcription settings, file drop area, destination and progress.'
+      fr: 'L’écran Transcrire réunit les réglages de transcription, le dépôt du fichier, sa destination et le suivi.'
   transcript:
-    corpus_ami: true
+    corpus_ami: false
     chemin:
       en: docs/assets/screenshots/meeting-transcript.png
       fr: docs/assets/screenshots/meeting-transcript-fr.png
@@ -80,7 +80,7 @@ captures:
       en: 'A meeting: transcript with speakers, waveform and timestamps.'
       fr: 'Une réunion : transcript avec locuteurs, frise d''onde et horodatages.'
   rapport:
-    corpus_ami: true
+    corpus_ami: false
     chemin:
       en: docs/assets/screenshots/report-citations.png
       fr: docs/assets/screenshots/report-citations-fr.png
@@ -92,5 +92,5 @@ captures:
       fr: Un compte rendu dont les affirmations portent des citations horodatées ; un clic joue l'audio à cet instant.
 liens: {}
 attribution:
-  en: '<sub>The meeting screenshots on this page show demo data only: meeting IS1009a of the AMI Meeting Corpus (University of Edinburgh and the AMI project partners), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Reference: J. Carletta et al., "The AMI Meeting Corpus: A Pre-announcement", *Machine Learning for Multimodal Interaction* (MLMI), 2005.</sub>'
-  fr: '<sub>Les captures de réunions de cette page montrent des données de démonstration uniquement : la réunion IS1009a de l''AMI Meeting Corpus (University of Edinburgh et partenaires du projet AMI), sous licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Référence : J. Carletta et al., « The AMI Meeting Corpus: A Pre-announcement », *Machine Learning for Multimodal Interaction* (MLMI), 2005.</sub>'
+  en: '<sub>The screenshots show fictional meetings. The [separate demo corpus](docs/corpus-demo.md) uses the AMI Meeting Corpus (University of Edinburgh and the AMI project partners), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See J. Carletta et al., "The AMI Meeting Corpus: A Pre-announcement", *Machine Learning for Multimodal Interaction* (MLMI), 2005.</sub>'
+  fr: '<sub>Les captures montrent des réunions fictives. Le [corpus de démonstration présenté à part](docs/corpus-demo.md) utilise l''AMI Meeting Corpus (University of Edinburgh et partenaires du projet AMI), sous licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Voir J. Carletta et al., « The AMI Meeting Corpus: A Pre-announcement », *Machine Learning for Multimodal Interaction* (MLMI), 2005.</sub>'

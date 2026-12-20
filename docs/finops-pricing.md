@@ -1,4 +1,4 @@
-# FinOps — Pricing provenance & ratification
+# FinOps pricing and provenance
 
 > Pricing policy only. The dashboard is described in [finops-usage-daily.md](finops-usage-daily.md). No budgets/alerts,
 > no FX, no invoice reconciliation. Cost stays `cloud_derived` / `local_imputed` / **NULL**.
@@ -7,7 +7,7 @@ The pricing mechanism is generic and versioned. The policy is **auditable and gr
 evidence** — and, crucially, refuses to price anything it cannot establish from an authoritative
 source.
 
-## Cost-basis vocabulary (unchanged, reaffirmed)
+## Cost-basis vocabulary
 
 - `cloud_derived` — cost derived from a provider's **published list price** (not invoice-reconciled).
 - `local_imputed` — local compute; money **imputed**, never "actual".
@@ -28,22 +28,22 @@ Every snapshot records where its number came from:
 
 Snapshots remain **immutable and versioned**; a corrected rate is a new version, never an overwrite.
 
-## Model inventory & ratification (evidence retrieved 2026-08-09)
+## Model inventory
 
-Exact models Memoglyph uses, and whether their price could be established:
+Models covered by this price list, checked on 2026-08-09. See [default models](modeles-par-defaut.md) for the current defaults.
 
-| Role | Configured model | Verdict | Evidence / reason |
+| Role | Configured model | Status | Evidence / reason |
 |---|---|---|---|
-| OpenAI reports | `gpt-5.6-luna` | **ratified** | Official: $0.20/1M in, $1.20/1M out, $0.02/1M cached — USD. [developers.openai.com](https://developers.openai.com/api/docs/models/gpt-5.6-luna) |
-| Anthropic reports | `claude-haiku-5-5` (default) | **ratified** (retrieved 2026-10-25) | Official: $0.10/1M in, $0.50/1M out, $0.01/1M cached, for prompts up to 100,000 tokens (above: $0.50/$2.50/$0.05 for the whole request, not modelled — cost of such a request is underestimated). [platform.claude.com](https://platform.claude.com/docs/en/about-claude/pricing) |
-| Anthropic meeting facts | `claude-sonnet-5-5` | **ratified** (retrieved 2026-10-25) | Official: $2/1M in, $10/1M out, $0.10/1M cached, same rate across the 1M window. [platform.claude.com](https://platform.claude.com/docs/en/about-claude/pricing) |
-| Mistral reports | `mistral-small-latest` | **ratified via alias** | Product decision: the alias resolves — through an **audited, versioned alias mapping** — to the priced identity `mistral-small-2603` ("Mistral Small 4", $0.15/$0.60 /1M USD). Local usage tracking keeps the alias; only pricing resolves. [docs.mistral.ai](https://docs.mistral.ai/models/model-cards/mistral-small-4-0-26-03) |
-| — pricing identity | `mistral-small-2603` | **ratified** | Mistral Small 4 (v26.03), $0.15/1M in, $0.60/1M out, USD, no cached rate, no separate reasoning billing. |
-| Mistral STT | `voxtral-mini-2602` | **ratified** | Id is **already version-pinned** = official "Voxtral Mini Transcribe 2" (same id), **$0.003/min** USD, distinct from the Realtime variant. [docs.mistral.ai](https://docs.mistral.ai/models/voxtral-mini-transcribe-26-02) |
+| OpenAI reports | `gpt-5.6-luna` | **Published rate** | Official: $0.20/1M in, $1.20/1M out, $0.02/1M cached — USD. [developers.openai.com](https://developers.openai.com/api/docs/models/gpt-5.6-luna) |
+| Anthropic reports | `claude-haiku-5-5` (default) | **Published rate** (retrieved 2026-10-25) | Official: $0.10/1M in, $0.50/1M out, $0.01/1M cached, for prompts up to 100,000 tokens (above: $0.50/$2.50/$0.05 for the whole request, not modelled — cost of such a request is underestimated). [platform.claude.com](https://platform.claude.com/docs/en/about-claude/pricing) |
+| Anthropic meeting facts | `claude-sonnet-5-5` | **Published rate** (retrieved 2026-10-25) | Official: $2/1M in, $10/1M out, $0.10/1M cached, same rate across the 1M window. [platform.claude.com](https://platform.claude.com/docs/en/about-claude/pricing) |
+| Mistral reports | `mistral-small-latest` | **Published rate via alias** | The versioned alias mapping resolves the alias to the priced identity `mistral-small-2603` ("Mistral Small 4", $0.15/$0.60 /1M USD). Local usage tracking keeps the alias; only pricing resolves. [docs.mistral.ai](https://docs.mistral.ai/models/model-cards/mistral-small-4-0-26-03) |
+| — pricing identity | `mistral-small-2603` | **Published rate** | Mistral Small 4 (v26.03), $0.15/1M in, $0.60/1M out, USD, no cached rate, no separate reasoning billing. |
+| Mistral STT | `voxtral-mini-2602` | **Published rate** | Id is **already version-pinned** = official "Voxtral Mini Transcribe 2" (same id), **$0.003/min** USD, distinct from the Realtime variant. [docs.mistral.ai](https://docs.mistral.ai/models/voxtral-mini-transcribe-26-02) |
 | MLX reports | `mlx-community/Qwen3-4B-Instruct-2507-4bit` | **local** | No provider price → `local_imputed`, no default rate. |
 | Whisper STT | `mlx-community/whisper-large-v3-turbo` | **local** | Local STT → `local_imputed` (unit `audio_second`), no default rate. |
 
-The verdicts are encoded in `core/pricing_official.py` (`OFFICIAL_RATES` + `RATIFICATION`) and
+The pricing entries are defined in `core/pricing_official.py` and
 checked by tests. **Rates:** `gpt-5.6-luna`, `voxtral-mini-2602`, and `mistral-small-2603`
 (the last reached from `mistral-small-latest` via an audited alias). Everything else is NULL.
 Nothing is inferred or fuzzy-substituted.
@@ -55,7 +55,7 @@ identity. An explicit, **audited, versioned** `model_alias` mapping (in `usage.d
 rich, imported only via `bootstrap_official_pricing`) resolves it to a priced identity for
 **costing only**:
 
-- `mistral / mistral-small-latest` → `mistral-small-2603` (product decision).
+- `mistral / mistral-small-latest` → `mistral-small-2603`.
 
 The mapping is **exact** — only that `(provider, observed_model)` resolves; no other model
 inherits it, and no fuzzy matching. `model_call.model` **keeps the observed value** (never

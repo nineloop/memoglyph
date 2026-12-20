@@ -100,11 +100,3 @@ def test_chat_json_sans_cle_leve(monkeypatch):
     monkeypatch.setattr(llm_openai, "OPENAI_API_KEY", "")
     with pytest.raises(llm_openai.OpenAILLMError):
         llm_openai.chat_json("SYS", "USER")
-
-
-# ---------- profil d'exécution résolu par capacité (distant → grand-contexte) ----------
-def test_profil_openai_est_grand_contexte():
-    from core.experimental import profiles
-    p = profiles.resolve("openai")
-    assert p is profiles.LARGE_CONTEXT       # distant → profil cloud prouvé
-    assert p.chunk_tokens == 2000            # extraction prudente (rétention)

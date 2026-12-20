@@ -28,10 +28,11 @@ from core.stt_base import STTEngine
 
 def _moteurs():
     """Les classes de moteur, sans charger le moindre modèle."""
+    from core.stt_cohere import CohereEngine
     from core.stt_mistral import MistralSTTEngine
     from core.stt_whisper import WhisperEngine
 
-    return {"whisper": WhisperEngine, "mistral": MistralSTTEngine}
+    return {"whisper": WhisperEngine, "cohere": CohereEngine, "mistral": MistralSTTEngine}
 
 
 @pytest.mark.parametrize("nom", sorted(_moteurs()))

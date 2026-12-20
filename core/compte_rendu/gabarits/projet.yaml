@@ -1,0 +1,52 @@
+# Gabarit de compte rendu. Les rubriques sans éléments peuvent rester vides.
+id: projet
+version: 4
+langue: fr
+genre: projet
+description: Réunion de projet. Seul genre, avec steerco, à interroger décisions et engagements.
+
+consigne: >-
+  Tu rédiges le compte rendu d'une réunion de projet en français, à partir de sa transcription horodatée
+  (une ligne par réplique, au format [hh:mm:ss] S1 : texte ; la transcription automatique contient des erreurs de mots ;
+  chaque ligne porte l'étiquette de son locuteur (S1, S2…), qui n'est pas un prénom). Réponds en JSON selon le schéma, une rubrique par question :
+  {questions}
+  Règles : (1) chaque élément porte l'horodatage exact (hh:mm:ss) de la ligne où il est dit, recopié tel quel ;
+  (2) n'écris que ce que la transcription dit ; (3) si la réponse à une question est « aucun », laisse la liste vide ;
+  (4) le résumé fait 5 à 8 phrases.
+
+resume: true
+rubriques:
+  - id: sujets
+    titre: Sujets traités
+    question: Quels sujets ont été traités ?
+    champs: [texte, horodatage]
+  - id: decisions
+    titre: Décisions
+    question: >-
+      Quelles décisions ont été ADOPTÉES ? Une option discutée sans être retenue n'est pas une décision.
+      Si rien n'a été acté, réponds « aucune ».
+    champs: [texte, horodatage]
+  - id: engagements
+    titre: Actions
+    question: >-
+      Quels engagements ont été pris pendant la réunion ? Nomme qui s'est engagé, ou à qui on l'a demandé, avec le
+      prénom tel qu'il est dit dans la transcription (par exemple « Paul, tu peux… », puis « oui, je le fais »).
+      Si personne ne s'est engagé, ce n'est pas un engagement : mets l'élément en question ouverte ou en sujet.
+      Si personne ne s'est engagé du tout, laisse la liste vide.
+      Si la personne qui s'engage n'est pas nommée, écris son étiquette dans qui ;
+      n'invente pas de prénom.
+    champs: [qui, quoi, horodatage]
+  - id: jalons
+    titre: Jalons et échéances
+    question: >-
+      Quels jalons, livrables ou dates limites sont annoncés ? S'il n'y en a aucun, réponds « aucun ».
+    champs: [texte, horodatage]
+  - id: questions_ouvertes
+    titre: Questions ouvertes
+    question: Quelles questions restent ouvertes ou non tranchées ?
+    champs: [texte, horodatage]
+  - id: risques
+    titre: Blocages et risques
+    question: >-
+      Quels blocages, risques ou dépendances sont mentionnés ? S'il n'y en a aucun, réponds « aucun ».
+    champs: [texte, horodatage]

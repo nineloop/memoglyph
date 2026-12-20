@@ -21,6 +21,7 @@ from . import config
 from . import docid
 from . import messages
 from . import sensitivity
+from .points_reprise import PointsReprise
 
 Progress = Callable[[float, str], None]
 
@@ -1134,25 +1135,9 @@ def generate_report(
     provider: str = llm.FOURNISSEUR_DEFAUT,
     mistral_api_key: Optional[str] = None,
     progress: Optional[Progress] = None,
+    reprise: PointsReprise | None = None,
 ) -> dict:
-    """Seam UNIQUE de génération de CR pour l'application.
-
-    UN SEUL contrat produit riche pour TOUS les fournisseurs (MLX local ET Mistral
-    cloud) : architecture `core.experimental.app_report` — strates MAIN/SECONDARY/
-    CLOSING/NOISE, rétention non destructive, garde de contenance, interprétation
-    B4 étiquetée, normalisation d'horodatage, provenance, citations `[source]`.
-    La différence entre moteurs se limite au PROFIL D'EXÉCUTION (tranche/lots/
-    plafonds), résolu PAR CAPACITÉ dans `run_stages` — jamais par une comparaison
-    de nom de fournisseur dans le tronc.
-
-    `provider` est transmis normalement ; l'utilisateur ne choisit AUCUN mode.
-    Contrat de retour identique : `{name, content, genre, warnings, generation}`.
-
-    Le CR hérité `make_report` reste DISPONIBLE (repli/référence) mais n'est plus
-    le chemin normal de production Mistral. Import paresseux de l'expérimental —
-    le test « importer core.report ne tire pas l'expérimental » reste vrai.
-    """
+    """Publie un compte rendu structuré avec le fournisseur choisi."""
     from core.experimental import app_report  # noqa: PLC0415
-    return app_report.make_local_report(
-        name, provider=provider, mistral_api_key=mistral_api_key, progress=progress
-    )
+    cle = {"mistral_api_key": mistral_api_key} if llm.fournisseur_compte_rendu(provider) == "mistral" and mistral_api_key else {}
+    return app_report.make_structured_report(name, provider=provider, progress=progress, reprise=reprise, **cle)

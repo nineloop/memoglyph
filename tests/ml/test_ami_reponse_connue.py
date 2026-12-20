@@ -196,8 +196,8 @@ def reference(corpus) -> list[Mot]:
     return mots
 
 
-@pytest.fixture(scope="module")
-def transcript_md(corpus, tmp_path_factory) -> str:
+@pytest.fixture(scope="module", params=("cohere", "whisper"))
+def transcript_md(corpus, tmp_path_factory, request) -> str:
     from core import config, llm
 
     config.load_env()
@@ -217,10 +217,11 @@ def transcript_md(corpus, tmp_path_factory) -> str:
     sortie = travail / "output"
     sortie.mkdir()
     projects.ensure_inbox(sortie)
-    out, texte = pipeline.run(extrait, engine_name="whisper", language=None,
+    out, texte = pipeline.run(extrait, language=None, engine_name=request.param,
                               timestamps=True, diarize_on=True, profile_on=True,
                               llm_provider=llm.FOURNISSEUR_DEFAUT, output_dir=sortie)
     assert sortie in out.parents, f"le test a écrit hors de son dossier jetable : {out}"
+    assert _front_matter(texte)["engine"] == request.param, "Mesurer le moteur demandé, sans repli."
     return texte
 
 

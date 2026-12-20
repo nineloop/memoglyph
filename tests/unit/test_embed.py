@@ -72,3 +72,37 @@ def test_le_modele_local_produit_des_vecteurs_normalises() -> None:
     assert len(question) == embed.dimension()
     # La recherche compare des cosinus : les vecteurs doivent être unitaires.
     assert math.isclose(math.sqrt(sum(x * x for x in question)), 1.0, rel_tol=1e-4)
+
+
+def test_le_modele_en_cache_se_charge_sans_joindre_hugging_face(monkeypatch) -> None:
+    """`from_pretrained` sans `local_files_only` interrogeait le Hub à chaque chargement, modèle en cache compris.
+    Le cache est lu d'abord ; seul un modèle absent (OSError) déclenche le téléchargement du premier usage."""
+    import sys
+    import types
+
+    appels: list[tuple[str, dict]] = []
+    en_cache = {"oui": True}
+
+    class Faux:
+        @classmethod
+        def from_pretrained(cls, model, **options):
+            appels.append((cls.__name__, options))
+            if options.get("local_files_only") and not en_cache["oui"]:
+                raise OSError("absent du cache")
+            return types.SimpleNamespace(eval=lambda: None)
+
+    faux = types.ModuleType("transformers")
+    faux.AutoTokenizer = type("AutoTokenizer", (Faux,), {})
+    faux.AutoModel = type("AutoModel", (Faux,), {})
+    monkeypatch.setitem(sys.modules, "transformers", faux)
+
+    monkeypatch.setattr(embed, "_cache", {})
+    embed._moteur(embed.EMBED_LOCAL_MODEL)
+    assert appels == [("AutoTokenizer", {"local_files_only": True}), ("AutoModel", {"local_files_only": True})]
+
+    appels.clear()
+    en_cache["oui"] = False
+    monkeypatch.setattr(embed, "_cache", {})
+    embed._moteur(embed.EMBED_LOCAL_MODEL)
+    assert appels == [("AutoTokenizer", {"local_files_only": True}), ("AutoTokenizer", {}),
+                      ("AutoModel", {"local_files_only": True}), ("AutoModel", {})]

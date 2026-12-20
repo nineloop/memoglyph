@@ -16,9 +16,11 @@ ne sort de la machine.
 """
 from __future__ import annotations
 
+import json
 import os
 import time
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -26,9 +28,11 @@ from api import auth
 from api import main as api_main
 from api import mcp
 from api.jobs import JobManager
-from core import config, docid, ecl, library, llm, projects, report, semantic, sensitivity
+from core import compte_rendu, config, docid, ecl, library, llm, projects, report, semantic, sensitivity
 from core.config import EMBED_DIM
+from tests.compte_rendu.donnees import reponse_structuree
 from tests.conftest import COMPTE_DE_TEST, compte_de_test
+from tests.integration.test_regeneration_job import attendre, resultat_compte_rendu
 
 pytestmark = pytest.mark.integration
 
@@ -53,6 +57,29 @@ def _vecteur(texte: str) -> list[float]:
     return v
 
 
+def simuler_cr_openai(monkeypatch, requetes, *, apres_premier_post=None) -> None:
+    """Simule le POST structuré, avec une relance sans motif si la sensibilité change."""
+    monkeypatch.setattr(config, "OPENAI_API_KEY", "cle-rapport-factice")
+    client = httpx.Client
+    premier_post = True
+
+    def service(requete):
+        nonlocal premier_post
+        requetes.append(("openai", requete.content.decode()))
+        if premier_post and apres_premier_post is not None:
+            premier_post = False
+            apres_premier_post()
+            return httpx.Response(400, json={"message": "unsupported schema pattern"})
+        corps = json.loads(requete.content)
+        donnees = reponse_structuree(corps["response_format"]["json_schema"]["schema"])
+        return httpx.Response(200, json={"model": corps["model"], "choices": [
+            {"finish_reason": "stop", "message": {"content": json.dumps(donnees)}},
+        ]})
+
+    monkeypatch.setattr(compte_rendu.fournisseurs.httpx, "Client",
+                        lambda **options: client(transport=httpx.MockTransport(service), **options))
+
+
 class FauxMoteur:
     """Un moteur LLM qui note la requête entière et répond à toutes les étapes du CR."""
 
@@ -75,6 +102,8 @@ class FauxMoteur:
 
     def chat_json(self, system, user, **options):
         self.requetes.append((self.name, f"{system}\n{user}\n{options!r}"))
+        if self.name in ("mlx", "inkling") and (reponse := reponse_structuree(options.get("schema"))) is not None:
+            return reponse
         return {"units": [{"kind": "fact", "text": "Le rachat est validé.", "start": "00:00:01"}],
                 "assignments": [], "sentences": [], "sections": [], "thesis": {}, "tensions": [],
                 "faits": [], "conversation": {"type": "réunion", "summary": "s", "topics": []},
@@ -89,7 +118,7 @@ def chaine(isolated_stores, tmp_path, monkeypatch):
     monkeypatch.setattr(semantic.embed, "embed_documents", lambda textes, **_k: [_vecteur(t) for t in textes])
     monkeypatch.setattr(semantic.embed, "embed_query", lambda t, **_k: _vecteur(t))
     requetes: list = []
-    for nom in (*CLOUD, "mlx"):
+    for nom in (*CLOUD, "mlx", "inkling"):  # le compte rendu local écrit avec inkling
         monkeypatch.setitem(llm.MOTEURS, nom, FauxMoteur(nom, requetes))
     # Le compte de la session n'autorise pas le cloud pour son ultra-confidentiel (défaut).
     inbox = projects.create(isolated_stores["output_dir"], name=projects.INBOX_NAME, kind="inbox",
@@ -135,8 +164,10 @@ def _indexer() -> None:
     semantic.reindex_all()
 
 
+# Les refus avant calcul gardent leur statut et les scénarios autorisés attendent le résultat.
+# /report/jobs reprend les contrôles de confidentialité à l’échelle de la réunion.
 def _cr(chaine, nom: str, fournisseur: str):
-    return chaine["client"].post(f"/api/transcript/{nom}/report", params={"view_scope": chaine["inbox"].id},
+    return chaine["client"].post(f"/api/transcript/{nom}/report/jobs", params={"view_scope": chaine["inbox"].id},
                                  json={"llm_provider": fournisseur})
 
 
@@ -164,7 +195,7 @@ def _envoye(chaine, *morceaux: str) -> bool:
     return any(all(m in requete for m in morceaux) for _nom, requete in chaine["requetes"])
 
 
-# ---------- T1 : une sensibilité effective par réunion ----------
+# ---------- Une sensibilité effective par réunion ----------
 
 @pytest.mark.parametrize("fournisseur", CLOUD)
 def test_t1_le_cr_d_un_standard_d_une_reunion_ultra_est_refuse_en_cloud(chaine, monkeypatch,
@@ -182,8 +213,9 @@ def test_t1_le_cr_d_un_standard_d_une_reunion_ultra_est_refuse_en_cloud(chaine, 
 def test_t1_le_cr_d_un_standard_d_une_reunion_ultra_reste_possible_en_local(chaine) -> None:
     reunion = _reunion_mixte(chaine)
     reponse = _cr(chaine, reunion["standard"]["nom"], "mlx")
-    assert reponse.status_code == 200, reponse.text
-    assert {nom for nom, _r in chaine["requetes"]} == {"mlx"}
+    resultat_compte_rendu(chaine["client"], reponse)
+    # Le genre reste au moteur choisi (mlx), le compte rendu est écrit par Inkling : deux moteurs locaux.
+    assert {nom for nom, _r in chaine["requetes"]} == {"mlx", "inkling"}
 
 
 @pytest.mark.parametrize("fournisseur", CLOUD)
@@ -220,15 +252,18 @@ def test_t1_l_ecl_d_un_standard_d_une_reunion_ultra_reste_possible_en_local(chai
 
 def test_t1_les_quatre_chemins_lisent_le_meme_calcul(chaine, monkeypatch) -> None:
     """CR, ECL, Assistant et MCP : remplacer le calcul les change tous les quatre."""
+    simuler_cr_openai(monkeypatch, chaine["requetes"])
     lances: list = []
-    monkeypatch.setattr(api_main.jobs, "run", lambda job, target: lances.append(job))
     doc = _ecrire(chaine, "point.md", "standard", texte="Le rachat du matériel est reporté.")
     _ecrire(chaine, "autre.md", "standard", texte="Le rachat des locaux avance.")
     _indexer()
     lecteur = _lecteur()
 
     # Sans témoin : un document standard, seul dans sa réunion, part partout.
-    assert _cr(chaine, "point.md", "openai").status_code == 200
+    resultat_compte_rendu(chaine["client"], _cr(chaine, "point.md", "openai"))
+    # Le compte rendu doit finir avant d’intercepter les lancements de l’ECL.
+    # La garde vérifie ainsi un compte rendu réellement créé et un seul lancement de faits.
+    monkeypatch.setattr(api_main.jobs, "run", lambda job, target: lances.append(job))
     assert _faits(chaine, doc["reunion"], "openai").status_code == 200 and len(lances) == 1
     assert _demander(chaine, "openai").status_code == 200
     assert lecteur.rechercher({"requete": "rachat"})["ecartes_ultra_confidentiels"] == 0
@@ -286,7 +321,7 @@ def _introuvable(outil, params: dict) -> bool:
     return False
 
 
-# ---------- T2 : une valeur inconnue est refusée ----------
+# ---------- Une valeur inconnue est refusée ----------
 
 def test_t2_le_patch_refuse_une_sensibilite_inconnue(chaine) -> None:
     doc = _ecrire(chaine, "rachat.md", ULTRA)
@@ -301,7 +336,7 @@ def test_t2_le_patch_refuse_une_sensibilite_inconnue(chaine) -> None:
     assert sensitivity.normaliser("ultra-confidential") == "standard"
 
 
-# ---------- T3 : la sensibilité relue à chaque appel ----------
+# ---------- La sensibilité est relue à chaque appel ----------
 
 def test_t3_passer_en_ultra_pendant_l_ecl_arrete_l_appel_suivant(chaine, monkeypatch) -> None:
     monkeypatch.setattr(ecl, "_modele", _MODELE_ECL)
@@ -322,20 +357,21 @@ def test_t3_passer_en_ultra_pendant_l_ecl_arrete_l_appel_suivant(chaine, monkeyp
     assert len(chaine["requetes"]) == 1, "un seul appel est parti avant la bascule"
 
 
-def test_t3_passer_en_ultra_pendant_un_cr_arrete_l_appel_suivant(chaine) -> None:
+def test_t3_passer_en_ultra_pendant_un_cr_arrete_l_appel_suivant(chaine, monkeypatch) -> None:
     doc = _ecrire(chaine, "point.md", "standard")
     _indexer()
-    moteur = llm.MOTEURS["openai"]
-    repondre = moteur.chat_json
 
-    def puis_basculer(system, user, **options):
-        if not chaine["requetes"]:
-            assert library.set_sensitivity(doc["nom"], ULTRA) == ULTRA
-        return repondre(system, user, **options)
+    def puis_basculer():
+        assert library.set_sensitivity(doc["nom"], ULTRA) == ULTRA
 
-    moteur.chat_json = puis_basculer
+    simuler_cr_openai(monkeypatch, chaine["requetes"], apres_premier_post=puis_basculer)
+    # Contrôler le refus en cours de travail et le nombre d’appels déjà partis.
+    # L’erreur de portée arrive maintenant dans le traitement déjà créé.
     reponse = _cr(chaine, doc["nom"], "openai")
-    assert reponse.status_code == 403 and reponse.json()["detail"] == sensitivity.REFUS_CLOUD
+    assert reponse.status_code == 200, reponse.text
+    etat = attendre(chaine["client"], reponse.json()["job_id"])
+    assert etat["status"] == "error" and etat["error_code"] == "step.error.sendRefused"
+    assert etat["error"] == sensitivity.REFUS_CLOUD
     assert len(chaine["requetes"]) == 1, "un seul appel est parti avant la bascule"
     assert not [d for d in library.list_transcripts() if d.get("type") == "report"]
 
@@ -365,7 +401,7 @@ def test_t3_un_envoi_devenu_ultra_et_autorise_part_et_laisse_sa_trace(chaine, ca
     assert len(lignes) == 1 and doc["id"] in lignes[0] and "fournisseur=openai" in lignes[0]
 
 
-# ---------- T4 : un hôte MLX distant est un fournisseur cloud ----------
+# ---------- Un hôte MLX distant est un fournisseur cloud ----------
 
 def test_t4_un_ultra_confidentiel_ne_part_pas_vers_un_mlx_distant(chaine, monkeypatch) -> None:
     doc = _ecrire(chaine, "rachat.md", ULTRA)
@@ -378,4 +414,4 @@ def test_t4_un_ultra_confidentiel_ne_part_pas_vers_un_mlx_distant(chaine, monkey
     # Sur la boucle locale, inchangé.
     monkeypatch.setattr(config, "MLX_HOST", "127.0.0.1")
     assert "mlx" in chaine["client"].get("/api/config").json()["local_providers"]
-    assert _cr(chaine, doc["nom"], "mlx").status_code == 200
+    resultat_compte_rendu(chaine["client"], _cr(chaine, doc["nom"], "mlx"))

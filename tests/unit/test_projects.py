@@ -69,6 +69,21 @@ def test_create_regular_project_writes_stable_identity(tmp_path) -> None:
     assert docid.est_valide(project.id)
 
 
+@pytest.mark.parametrize("valeur_yaml", ["genre-futur", "''", "null", "[projet]"])
+def test_un_genre_invalide_dans_le_manifeste_ne_masque_pas_le_projet(tmp_path, valeur_yaml) -> None:
+    dossier = tmp_path / "Produit"
+    projet = projects.create(dossier, name="Produit", genre="steerco")
+    manifeste = projects.manifest_path(dossier)
+    contenu = manifeste.read_text(encoding="utf-8").replace("genre: steerco", f"genre: {valeur_yaml}")
+    manifeste.write_text(contenu, encoding="utf-8")
+
+    chemin, projet_relu = projects.resolve(tmp_path, projet.id)
+
+    assert chemin == dossier
+    assert projet_relu.genre is None
+    assert manifeste.read_text(encoding="utf-8") == contenu
+
+
 def test_ensure_inbox_creates_only_on_an_empty_corpus(tmp_path) -> None:
     fresh = tmp_path / "fresh"
     inbox = projects.ensure_inbox(fresh)
@@ -107,6 +122,7 @@ def test_un_manifeste_en_version_1_reste_lu_sans_proprietaire(tmp_path) -> None:
     projet = projects.load(dossier)
 
     assert (projet.id, projet.version, projet.owner) == (identite, 1, None)
+    assert projet.genre == "projet"
 
 
 def test_un_projet_neuf_est_ecrit_en_version_2_avec_son_proprietaire(tmp_path) -> None:

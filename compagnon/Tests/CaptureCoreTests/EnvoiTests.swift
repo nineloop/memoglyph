@@ -3,6 +3,25 @@ import Foundation
 import XCTest
 
 final class EnvoiTests: XCTestCase {
+    func testLeRefusAudioCourtEstTraduitEtNeRepartPasAuLancement() throws {
+        let corps = Data("""
+        {"code":"audio.too_short","detail":"TEXTE BRUT","params":{"minimum_seconds":180,"duration_seconds":72.5}}
+        """.utf8)
+        let issue = ClientMemoglyph.lireEnvoi(statut: 422, corps: corps, erreur: nil, jeton: nil)
+        XCTAssertEqual(issue, .audioTropCourt(minimum: 180, duree: 72))
+        XCTAssertEqual(Renvoi.decider(issue, renvoisFaits: 0), .abandonner(issue))
+        XCTAssertEqual(Texte.sousTitreAudioTropCourt(72, .fr), "Trop court · 1 min 12 s")
+        XCTAssertEqual(Texte.sousTitreAudioTropCourt(72, .en), "Too short · 1 min 12 s")
+        XCTAssertEqual(Texte.raison(issue, .fr), "Enregistrement trop court : il faut au moins 3 min pour le transcrire. Celui-ci dure 1 min 12 s.")
+        XCTAssertEqual(Texte.raison(issue, .en), "Recording too short: it needs at least 3 min to be transcribed. This one lasts 1 min 12 s.")
+
+        let capture = Capture(fichier: "appel.wav", visio: true, application: "Appel")
+        var file = FileRenvoi(captures: [capture])
+        file.noter(.tropCourte(minimum: 180, duree: 72), pour: capture.fichier)
+        let relue = try XCTUnwrap(FileRenvoi.lireOuNil(file.donnees()))
+        XCTAssertTrue(relue.captures.isEmpty)
+        XCTAssertEqual(relue.refus?[capture.fichier], .tropCourte(minimum: 180, duree: 72))
+    }
     // Un jeton de test, jamais un vrai : la forme suffit.
     private let jeton = "mgj_" + String(repeating: "Ab1-_", count: 8)
     private let adresse = URL(string: "http://127.0.0.1:8770")!

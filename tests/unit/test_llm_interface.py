@@ -329,6 +329,8 @@ def _modele_attendu(fournisseur: str) -> str:
         # Fournisseurs en ligne nommés : le modèle vient de la configuration, sans défaut.
         "openrouter": config.getenv_compat("OPENROUTER_MODEL") or "openrouter-non-configure",
         "groq": config.getenv_compat("GROQ_MODEL") or "groq-non-configure",
+        # Compte rendu local, dans le processus.
+        "inkling": config.INKLING_MODEL,
     }
     assert fournisseur in table, (
         f"fournisseur « {fournisseur} » ajouté au registre sans déclarer le "
@@ -550,9 +552,8 @@ def test_la_disponibilite_couvre_TOUT_le_registre_et_pas_les_alias():
 def test_la_route_de_config_ne_nomme_plus_de_moteur_pour_la_disponibilite():
     """Garde STATIQUE : la couche API ne doit plus câbler d'implémentation.
 
-    Le reste du fichier nomme encore `llm_ollama` — pour `except LLMError` et
-    pour le repli d'embeddings, qui relèvent des lots suivants. Ce contrôle
-    vise `get_config` seule, là où le défaut vivait.
+    Le contrôle porte sur `get_config`. Ailleurs dans le module,
+    `llm_ollama` sert au traitement de `LLMError` et au repli d’embeddings.
     """
     arbre = ast.parse((RACINE / "api/main.py").read_text(encoding="utf-8"))
     fonctions = [

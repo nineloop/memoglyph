@@ -105,6 +105,76 @@ def langue_deduite(code: str) -> Message:
                    f"from the text.", language=code)
 
 
+def langue_detectee_parole(code: str, secondes: int) -> Message:
+    """Garde sur la langue : la langue a été détectée sur assez de parole (`core/langue_parole.py`)."""
+    return Message("step.language.speech",
+                   f"Language detected on {secondes} s of speech: « {code} ».",
+                   language=code, seconds=secondes)
+
+
+def langue_du_compte(code: str, secondes: int) -> Message:
+    """Trop peu de parole pour détecter : la langue retenue dans le compte sert de dernier recours."""
+    return Message("step.language.account",
+                   f"Not enough speech to detect the language ({secondes} s): "
+                   f"using the account's language « {code} ».",
+                   language=code, seconds=secondes)
+
+
+def langue_non_confirmee(code: str, secondes: int) -> Message:
+    """Trop peu de parole et aucune langue dans le compte : la langue est devinée, et dite comme telle."""
+    return Message("step.language.unconfirmed",
+                   f"Language guessed on only {secondes} s of speech: « {code} » (not confirmed).",
+                   language=code, seconds=secondes)
+
+
+def ecoute_enregistrement(trois_passages: bool) -> Message:
+    if trois_passages:
+        return Message("step.language.listeningParts", "Language: listening to three parts of the recording")
+    return Message("step.language.listeningWhole", "Language: listening to the whole recording")
+
+
+def seconde_ecoute_langue() -> Message:
+    return Message("step.language.listeningCloser", "Language: second, closer listen")
+
+
+def langue_reconnue_cohere(code: str, trois_passages: bool) -> Message:
+    if trois_passages:
+        return Message("step.language.recognisedParts", f"{code}, recognised from three parts", language=code)
+    return Message("step.language.recognisedWhole",
+                   f"{code}, recognised from the whole recording", language=code)
+
+
+def langue_compte_cohere(code: str) -> Message:
+    return Message("step.language.cohereAccount", f"{code}, your account language", language=code)
+
+
+def parole_insuffisante(code: str | None) -> Message:
+    if code:
+        return Message("step.language.insufficientSpeechAccount",
+                       f"Not enough speech: {code}, your account language", language=code)
+    return Message("step.language.insufficientSpeech", "Not enough speech")
+
+
+def telechargement_cohere(taille_mo: int) -> Message:
+    return Message("step.model.cohereDownloading",
+                   f"Downloading Cohere, once only ({taille_mo} MB)", size=taille_mo)
+
+
+def telechargement_detecteur_langue(taille_mo: int) -> Message:
+    return Message("step.model.languageDetectorDownloading",
+                   f"Downloading the language detector, once only ({taille_mo} MB)", size=taille_mo)
+
+
+def transcription_repli_cohere() -> Message:
+    return Message("step.transcription.cohereUnavailable",
+                   "Whisper, Cohere is not installed")
+
+
+def transcription_langue_hors_cohere() -> Message:
+    return Message("step.transcription.cohereUnsupportedLanguage",
+                   "Whisper, Cohere does not know this language")
+
+
 def ecriture_markdown() -> Message:
     return Message("step.markdown", "Writing the Markdown document…")
 

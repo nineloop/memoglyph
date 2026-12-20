@@ -42,31 +42,28 @@ function monter(options: { valeur?: string; ultra?: boolean; cloudUltra?: boolea
 const ouvrirEnLigne = () => userEvent.click(screen.getByRole('button', { name: /En ligne|Online/ }))
 
 describe('le sélecteur', () => {
-  it.each([['fr', 'Local', 'En ligne'], ['en', 'Local', 'Online']] as const)(
-    'les deux lieux sont nommés (%s) : l\'intitulé « Local » au-dessus du modèle local, « En ligne » au-dessus des autres', (langue, local, enLigne) => {
+  it.each([['fr', 'En local', 'En ligne'], ['en', 'Local', 'Online']] as const)(
+    'le choix local précède les services en ligne (%s)', (langue, local, enLigne) => {
       monter({ langue })
       const groupe = screen.getByRole('group', { name: 'Où traiter' })
       expect(within(groupe).getByText(local)).toBeInTheDocument()
       expect(within(groupe).getByRole('button', { name: enLigne })).toBeInTheDocument()
-      // « Local » nomme la liste du modèle local ; ce n'est pas un bouton, il ne se replie pas et ne prend pas le focus.
-      expect(within(groupe).getByRole('list', { name: local })).toContainElement(within(groupe).getByRole('radio', { name: /MLX/ }))
+      const radio = within(groupe).getByRole('radio', { name: local })
+      expect(within(groupe).getByRole('list', { name: 'Local' })).toContainElement(radio)
       expect(within(groupe).queryByRole('button', { name: local })).toBeNull()
-      // L'intitulé précède la liste, et « En ligne » vient après.
-      const intitule = within(groupe).getByText(local)
-      expect(intitule.compareDocumentPosition(within(groupe).getByRole('radio', { name: /MLX/ })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-      expect(intitule.compareDocumentPosition(within(groupe).getByRole('button', { name: enLigne })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(radio.compareDocumentPosition(within(groupe).getByRole('button', { name: enLigne })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
 
   it('sans fournisseur local, pas d\'intitulé « Local » vide', () => {
     monter({ config: { llm_etats: { groq: { lieu: 'en_ligne', etat: 'pret' } }, llm_models: {} } as unknown as AppConfig })
-    expect(screen.queryByText('Local')).not.toBeInTheDocument()
+    expect(screen.queryByText('En local')).not.toBeInTheDocument()
   })
 
   it('le bouton « En ligne » montre un chevron (bas replié, haut déplié), jamais une croix ni un plus', async () => {
     monter()
-    const forme = () => screen.getByRole('button', { name: 'En ligne' }).querySelector('path')?.getAttribute('d')
-    const CHEVRON_BAS = 'm5 8 6 6 6-6'
-    const CHEVRON_HAUT = 'm5 14 6-6 6 6'
+    const forme = () => screen.getByRole('button', { name: 'En ligne' }).querySelector('svg use')?.getAttribute('href')
+    const CHEVRON_BAS = '/brand/icones.svg#i-bas'
+    const CHEVRON_HAUT = '/brand/icones.svg#i-haut'
     expect(forme()).toBe(CHEVRON_BAS)
     await userEvent.click(screen.getByRole('button', { name: 'En ligne' }))
     expect(forme()).toBe(CHEVRON_HAUT)
@@ -87,7 +84,7 @@ describe('le sélecteur', () => {
   it('montre « Local » d\'abord et « En ligne » replié : les fournisseurs en ligne n\'y sont pas avant l\'ouverture', async () => {
     monter()
     const groupe = screen.getByRole('group', { name: 'Où traiter' })
-    expect(within(groupe).getByRole('radio', { name: /MLX/ })).toBeChecked()
+    expect(within(groupe).getByRole('radio', { name: /^(En local|Local)$/ })).toBeChecked()
     const bouton = screen.getByRole('button', { name: 'En ligne' })
     expect(bouton).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('radio', { name: /Groq/ })).not.toBeInTheDocument()
@@ -146,11 +143,13 @@ describe('le sélecteur', () => {
     expect((prive.closest('label') as HTMLElement)).toHaveTextContent('Cloud privé')
   })
 
-  it('montre le modèle configuré de chaque fournisseur prêt, jamais une clé', async () => {
+  it('décrit le lieu et la destination du transcript sans afficher les noms bruts des modèles', async () => {
     monter()
     await ouvrirEnLigne()
-    expect(screen.getByText('Qwen3-8B')).toBeInTheDocument()
-    expect(screen.getByText('un-modele-groq')).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'En local' })).toHaveAccessibleDescription('Rien ne part en ligne.')
+    expect(screen.getByRole('radio', { name: 'Groq' })).toHaveAccessibleDescription('Le transcript part chez Groq.')
+    expect(screen.queryByText('Qwen3-8B')).not.toBeInTheDocument()
+    expect(screen.queryByText('un-modele-groq')).not.toBeInTheDocument()
   })
 
   it('ultra-confidentiel sans autorisation : tout « En ligne » est désactivé, avec « Local uniquement » ; le local reste choisissable', async () => {
@@ -169,8 +168,8 @@ describe('le sélecteur', () => {
       expect(raison).toBeTruthy()
       expect(document.getElementById(raison!)).toHaveTextContent(texte)
     }
-    expect(screen.getByRole('radio', { name: /MLX/ }).getAttribute('aria-describedby')).toBeNull()
-    expect(screen.getByRole('radio', { name: /MLX/ })).toBeEnabled()
+    expect(screen.getByRole('radio', { name: 'En local' })).toHaveAccessibleDescription('Rien ne part en ligne.')
+    expect(screen.getByRole('radio', { name: /^(En local|Local)$/ })).toBeEnabled()
   })
 
   it('ultra-confidentiel autorisé par le propriétaire : « En ligne » se choisit, SAUF un modèle gratuit (refusé quoi qu\'il arrive)', async () => {
@@ -205,7 +204,7 @@ describe('le sélecteur', () => {
   it('une aide dit quand le modèle local lui-même n\'est pas prêt, sans parler de clé', () => {
     const config = { ...CONFIG, llm_etats: { ...CONFIG.llm_etats, mlx: { lieu: 'local', etat: 'non_configure' } } } as unknown as AppConfig
     monter({ config, valeur: 'groq' })
-    const ligne = screen.getByText('MLX').closest('li') as HTMLElement
+    const ligne = screen.getByText('En local').closest('li') as HTMLElement
     expect(ligne).toHaveTextContent('Non disponible')
     expect(ligne.textContent).not.toMatch(/clé|key/i)
   })

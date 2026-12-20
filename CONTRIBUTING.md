@@ -33,15 +33,14 @@ macOS on Apple Silicon is required for the full local pipeline (MLX).
 
 ```bash
 brew install uv ffmpeg
-uv sync --locked
+uv sync --locked --group diar
 npm --prefix ui ci
 cp .env.example .env
 make hooks        # installs the pre-push hook (runs `make check`)
 ```
 
-Speaker diarization (pyannote) is an optional group:
-`uv sync --locked --group diar`, plus a Hugging Face token in `.env` (see
-`.env.example`). It decodes audio through `torchcodec`, which loads the
+Speaker separation uses pyannote from the `diar` group and needs a Hugging Face
+token in `.env` (see `.env.example`). It decodes audio through `torchcodec`, which loads the
 Homebrew FFmpeg libraries; the pinned version supports FFmpeg 4 to 9.
 
 ## Checks

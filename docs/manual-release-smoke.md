@@ -21,22 +21,18 @@ ci-dessous teste l'**interface** et le **premier usage**, invisibles pour eux.
 
 ## Préparer un environnement FROID (indispensable pour le scénario 0)
 
-Le seul moyen de reproduire l'expérience d'un inconnu est de partir sans modèles
-en cache et sans corpus. Sans écraser le corpus réel :
+Utiliser une installation de recette, sans données personnelles et avec son propre cache.
+Un cache vide permet de vérifier le premier téléchargement de transcription.
 
 ```bash
-# 1. Cache Hugging Face vide (ATTENTION : ce cache peut être partagé avec d'autres
-#    projets ; sauvegarder/déplacer plutôt que supprimer)
-mv ~/.cache/huggingface ~/.cache/huggingface.bak   # à restaurer après
-
-# 2. Racine de données jetable (ne jamais toucher l'output/ réel)
-#    Copier core/ + api/ dans un dossier temporaire et l'utiliser comme racine.
-
-# 3. Aucune clé cloud, aucun HF_TOKEN dans le .env de test — pour voir les
-#    états désactivés tels qu'un inconnu les rencontre.
+# Depuis le dossier de l'installation de recette
+export HF_HOME="$(mktemp -d "$PWD/cache-hf-smoke.XXXXXX")"
 ```
 
-Restaurer le cache HF après le passage : `mv ~/.cache/huggingface.bak ~/.cache/huggingface`.
+Utiliser le `.env` de la recette, sans clé de fournisseur ni `HF_TOKEN` pour voir
+les états indisponibles. Lancer `./start.sh` dans le même terminal. Le cache habituel
+reste disponible aux autres installations. Pour l’essai de rédaction locale,
+préparer Inkling dans le cache de la recette selon le [guide d’installation](installation.md#premier-usage--modèles).
 
 ---
 
@@ -47,10 +43,10 @@ Légende : **✅** attendu · **❌** signal d'échec · *Auto* = aussi couvert 
 ### 0. Démarrage à FROID — premier téléchargement de modèles
 *Précondition : cache HF vide (voir ci-dessus).*
 - [ ] Lancer `./start.sh`, ouvrir l'URL affichée.
-- [ ] Importer un média court, garder « Compte rendu automatique » coché, lancer.
+- [ ] Importer un média d’au moins trois minutes dans **Transcrire** et lancer la transcription.
 - **✅** Une étape/état **explicite** dit qu'un modèle se **télécharge/charge**
   (texte et/ou progression), pas seulement une barre à 11 %.
-- **❌** Barre figée vers 11 %, « Transcribing with Whisper… » sans autre signal
+- **❌** Barre figée vers 11 %, une mention de transcription sans autre signal
   pendant des minutes (indiscernable d'un blocage).
 - *Non automatisé — manuel obligatoire.*
 
@@ -62,15 +58,15 @@ Légende : **✅** attendu · **❌** signal d'échec · *Auto* = aussi couvert 
 - **❌** Aucune affordance visible de création.
 
 ### 2. Importer un média
-- [ ] Déposer un audio/vidéo dans **Transcrire**.
+- [ ] Déposer un audio ou une vidéo d’au moins trois minutes dans **Transcrire**.
 - **✅** Les réglages du traitement (à gauche) et le fichier source (à droite) apparaissent,
-  « Lancer la transcription » est actif ; les réglages (Local ou En ligne, langue parlée,
-  sensibilité, locuteurs, résumé et thèmes, compte rendu automatique) sont compréhensibles.
+  « Lancer la transcription » est actif. Les réglages de langue parlée et de sensibilité
+  sont compréhensibles. Un prérequis manquant pour les voix est indiqué avant le dépôt.
 - **❌** Rejet silencieux d'un fichier valide ; option cochable qui mène à une
   impasse. *Auto (import).*
 
 ### 3. Attendre la transcription
-- [ ] Suivre la timeline à 6 étapes.
+- [ ] Suivre la préparation, la transcription, la séparation des voix et la finalisation.
 - **✅** Les étapes avancent jusqu'à « done » ; « Voir la réunion » apparaît. Le traitement
   reste visible depuis n'importe quel écran (indicateur de la barre haute, panneau
   « Traitements », lien « Suivre » de la confirmation « Rangé dans … »).
@@ -78,17 +74,16 @@ Légende : **✅** attendu · **❌** signal d'échec · *Auto* = aussi couvert 
   une étape d'enrichissement échoue. *Auto (API).*
 
 ### 4. Générer un compte-rendu
-- [ ] Déclencher le CR (ou le laisser en fin de pipeline).
+- [ ] Quand Inkling est en cache, ouvrir la réunion une fois le transcript prêt, puis choisir **Rédiger → En local**.
 - **✅** Le CR s'affiche avec citations et réserves visibles.
 - **❌** HTTP 503 / erreur brute ; « modèle introuvable » sur un simple
   téléchargement lent. *Auto (API).*
 
 ### 4 bis. Régénérer un compte-rendu avec un autre modèle
-- [ ] Dans l'onglet Compte-rendu d'une réunion, « Régénérer », choisir un modèle prêt.
-- **✅** La liste ne montre que les modèles prêts (le local d'abord) ; une réunion
-  ultra-confidentielle montre les fournisseurs en ligne désactivés avec leur raison ; le
-  traitement se suit dans l'indicateur ; la nouvelle version s'ajoute sans écraser
-  l'ancienne et indique son modèle.
+- [ ] Dans l'onglet Compte-rendu d'une réunion, « Régénérer », choisir « En local » ou un service en ligne prêt.
+- **✅** Le lieu de rédaction est affiché et les choix indisponibles sont expliqués.
+  Une réunion ultra-confidentielle sans autorisation bloque l’envoi en ligne.
+  Le traitement se suit dans l’indicateur et la nouvelle version s’ajoute à l’ancienne.
 - **❌** Le choix change le fournisseur par défaut des envois suivants ; une version
   écrasée. *Auto (API et interface).*
 
@@ -129,5 +124,6 @@ Légende : **✅** attendu · **❌** signal d'échec · *Auto* = aussi couvert 
 | Date | Version / commit | Environnement | Résultat | Notes |
 |---|---|---|---|---|
 | _à remplir_ | | froid / chaud | ✅ / ❌ / accepté | |
+| 2026-12-20 | v1.4.0 / `0ec83a5` | Chaud | Accepté | La recette de mise à jour tient lieu de smoke. Le seul changement de l’interface depuis ce commit est le libellé « Transcrire ». Les autres retouches du code portent sur des commentaires. Démarrage à froid non rejoué. |
 
 > Renseigner une ligne à chaque passage. Un ❌ non accepté bloque la release.

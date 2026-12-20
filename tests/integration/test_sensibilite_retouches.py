@@ -44,7 +44,7 @@ def moteurs(monkeypatch):
     return faux
 
 
-# ---------- T3 : la relecture en échec ferme l'envoi cloud ----------
+# ---------- La relecture en échec ferme l'envoi cloud ----------
 
 def test_t3_un_resolveur_qui_leve_refuse_en_cloud_et_laisse_passer_le_local(moteurs, monkeypatch) -> None:
     def illisible(_document_id):

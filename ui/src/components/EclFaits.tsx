@@ -179,7 +179,7 @@ export function EclFaits({ meetingId, viewScope, onSource, lectureSeule, ultra: 
               <span className="muted small">{motifDe(fait.motif_peremption)}</span>
               <span className="muted small">{fait.horodatage}</span>
             </div>
-            <blockquote className="ecl-citation muted"><s>« {fait.citation} »</s></blockquote>
+            <blockquote className="ecl-citation muted"><s>{t('text.quote', { texte: fait.citation })}</s></blockquote>
             <p className="muted small">{fait.enonce}</p>
           </li>
         ))}
@@ -231,7 +231,7 @@ export function EclFaits({ meetingId, viewScope, onSource, lectureSeule, ultra: 
                 </button>
               </div>
               <blockquote className="ecl-citation">
-                « {fait.citation} »
+                {t('text.quote', { texte: fait.citation })}
                 {suite && <span className="ecl-suite muted" title={t('meeting.facts.extended')}> … {suite}</span>}
               </blockquote>
               <p className="muted small">

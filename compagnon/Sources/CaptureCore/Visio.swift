@@ -36,7 +36,6 @@ public enum ChoixVisio {
     public static let safari = "com.apple.Safari"
     public static let nomWebkit = "Safari (son des pages web)"
     public static let compagnon = "org.memoglyph.compagnon"
-    public static let toutLeSon = "Tout le son du Mac"
     public static let aucunAppel = "Aucun appel détecté : lancez l'appel, puis rouvrez ce menu"
 
     /// `applications` : les applications ouvertes (identifiant, nom), celles que NSWorkspace

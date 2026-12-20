@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import tempfile
 from collections.abc import Callable
+from importlib.machinery import PathFinder
 from pathlib import Path
 
 import pytest
@@ -76,15 +78,102 @@ _POPEN_REEL = getattr(subprocess.Popen, "_popen_reel", subprocess.Popen)
 class _PopenSansServeurDeProduction(_POPEN_REEL):  # type: ignore[valid-type, misc]
     _popen_reel = _POPEN_REEL
     _garde_lancement = True
+    _modele_reel_autorise = False
+    _test_courant = "hors d'un test"
+    _refus_serveur: list[str] = []
+
+    @classmethod
+    def refuser_modele_reel(cls, action: str) -> None:
+        if not cls._modele_reel_autorise:
+            message = f"{cls._test_courant} : {action} interdit hors des tests marqués ml. Simulez l'appel au modèle."
+            cls._refus_serveur.append(message)
+            raise RuntimeError(message)
 
     def __init__(self, args, *a, **k):
         _refuser_un_serveur_de_production(args)
+        morceaux = [str(m) for m in args] if isinstance(args, (list, tuple)) else str(args).split()
+        if morceaux[1:3] == ["-m", "mlx_lm.server"]:
+            interpreteur = Path(morceaux[0]).resolve().name.lower()
+            if interpreteur.startswith(("python", "pypy")):
+                self.refuser_modele_reel("Démarrage réel de mlx_lm.server")
         super().__init__(args, *a, **k)
 
 
 # Posée pour TOUTE la session (y compris un fil de traitement qui survivrait à son test) et rendue en fin de session.
-if not getattr(subprocess.Popen, "_garde_lancement", False):
+if getattr(subprocess.Popen, "_garde_lancement", False):
+    _PopenSansServeurDeProduction = subprocess.Popen  # type: ignore[misc, assignment]
+else:
     subprocess.Popen = _PopenSansServeurDeProduction  # type: ignore[misc]
+_GARDE_LANCEMENT = subprocess.Popen
+
+
+class _ChargeurMlx:
+    """Interdit le code natif en test ordinaire tout en laissant `find_spec` fonctionner."""
+
+    def __init__(self, chargeur):
+        self.chargeur = chargeur
+
+    def create_module(self, spec):
+        return self.chargeur.create_module(spec)
+
+    def exec_module(self, module):
+        _GARDE_LANCEMENT.refuser_modele_reel("Chargement réel de mlx_lm dans le processus")
+        self.chargeur.exec_module(module)
+        charger = module.load
+
+        def charger_en_test(*a, **k):
+            _GARDE_LANCEMENT.refuser_modele_reel("Appel réel à mlx_lm.load")
+            return charger(*a, **k)
+
+        module.load = charger_en_test
+
+
+class _GardeImportMlx:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "mlx_lm":
+            spec = PathFinder.find_spec(fullname, path, target)
+            if spec is not None and spec.loader is not None:
+                spec.loader = _ChargeurMlx(spec.loader)
+                return spec
+        return None
+
+
+if not hasattr(_GARDE_LANCEMENT, "_garde_import_mlx"):
+    _GARDE_LANCEMENT._garde_import_mlx = _GardeImportMlx()
+
+
+def _poser_la_garde_import_mlx() -> None:
+    garde = _GARDE_LANCEMENT._garde_import_mlx
+    if garde not in sys.meta_path:
+        sys.meta_path.insert(0, garde)
+
+
+_poser_la_garde_import_mlx()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item):
+    # Un test des hooks de session peut rendre les protections puis lancer la suite.
+    _poser_la_garde_import_mlx()
+    autorisation = _GARDE_LANCEMENT._modele_reel_autorise
+    test_precedent = _GARDE_LANCEMENT._test_courant
+    _GARDE_LANCEMENT._modele_reel_autorise = item.get_closest_marker("ml") is not None
+    _GARDE_LANCEMENT._test_courant = item.nodeid
+    try:
+        return (yield)
+    finally:
+        _GARDE_LANCEMENT._modele_reel_autorise = autorisation
+        _GARDE_LANCEMENT._test_courant = test_precedent
+
+
+@pytest.fixture(autouse=True)
+def aucun_chargement_ml_refuse():
+    refus = _GARDE_LANCEMENT._refus_serveur
+    yield
+    if refus:
+        message = refus[0]
+        refus.clear()
+        pytest.fail(message)
 
 
 # ---------- GARDE RÉSEAU : un test ne joint aucun hôte hors de la machine ----------
@@ -231,6 +320,8 @@ def pytest_unconfigure(config) -> None:
     _ETAT["profondeur"] -= 1
     if _ETAT["profondeur"] <= 0:
         subprocess.Popen = _POPEN_REEL  # type: ignore[misc]
+        if _GARDE_LANCEMENT._garde_import_mlx in sys.meta_path:
+            sys.meta_path.remove(_GARDE_LANCEMENT._garde_import_mlx)
         rendre_la_garde_reseau()
 
 

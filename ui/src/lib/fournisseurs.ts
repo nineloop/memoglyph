@@ -14,13 +14,8 @@ export const LIBELLES: Record<string, MessageKey> = {
   compatible: 'app.provider.compatible',
   openrouter: 'app.provider.openrouter',
   groq: 'app.provider.groq',
+  ovh: 'app.provider.ovh',
 }
-
-/**
- * Le fournisseur du modèle local de cette installation, quand l'écran n'en sait pas plus (serveur muet, aucun réglage). Remplace le
- * repli que le magasin du navigateur portait : le choix, lui, vit dans les réglages du COMPTE.
- */
-export const FOURNISSEUR_LOCAL_DE_REPLI = 'mlx'
 
 export interface FournisseurConnu {
   id: string

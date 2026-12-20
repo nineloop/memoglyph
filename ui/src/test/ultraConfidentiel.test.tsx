@@ -1,9 +1,11 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+// Le choix local doit être transmis une seule fois au traitement.
+// Le simulacre synchrone n’est plus nécessaire depuis le retrait de sa route.
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { AppConfig, LibraryItem } from '../api'
-import { ask, getConfig, getFaitsReunion, getReglagesTraitement, getTranscript, lancerCompteRendu, makeReport } from '../api'
+import { ask, getConfig, getFaitsReunion, getReglagesTraitement, getTranscript, lancerCompteRendu, streamJob, submitTranscribe } from '../api'
 import { AskPanel } from '../components/AskPanel'
 import { EclFaits } from '../components/EclFaits'
 import { LangProvider } from '../components/LangProvider'
@@ -18,7 +20,7 @@ vi.mock('../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api')>()
   return {
     ...actual, ask: vi.fn(), getConfig: vi.fn(), getFaitsReunion: vi.fn(),
-    getTranscript: vi.fn(), makeReport: vi.fn(), getReglagesTraitement: vi.fn(), lancerCompteRendu: vi.fn(),
+    getTranscript: vi.fn(), getReglagesTraitement: vi.fn(), lancerCompteRendu: vi.fn(), streamJob: vi.fn(), submitTranscribe: vi.fn(),
   }
 })
 
@@ -33,6 +35,8 @@ const config: AppConfig = {
 
 beforeEach(() => {
   vi.mocked(getConfig).mockResolvedValue(config)
+  vi.mocked(submitTranscribe).mockReset().mockResolvedValue('job-1')
+  vi.mocked(streamJob).mockReset().mockReturnValue(() => {})
   vi.mocked(getReglagesTraitement).mockResolvedValue({ reglages: null })
   vi.mocked(lancerCompteRendu).mockReset().mockResolvedValue({ job_id: 'j1' })
   localStorage.clear()
@@ -50,24 +54,21 @@ const reunionUltra: Reunion = {
 }
 
 describe.each([
-  ['fr', 'Sensibilité du document', 'En ligne', 'Où traiter', 'Local uniquement', 'Non autorisé pour la sensibilité de ce document'],
-  ['en', 'Document sensitivity', 'Online', 'Where to process', 'Local only', 'Not allowed for this document’s sensitivity'],
-] as const)('Transcrire (%s)', (lang, champ, enLigne, legende, localSeul, raison) => {
-  it('un document ultra-confidentiel ne propose pas le cloud', async () => {
+  ['fr', 'Sensibilité du document', 'Lancer la transcription'],
+  ['en', 'Document sensitivity', 'Start the transcription'],
+] as const)('Transcrire (%s)', (lang, champ, bouton) => {
+  it('un document ultra-confidentiel ne propose pas le cloud et transcrit sur le Mac', async () => {
     const user = userEvent.setup()
     const { container } = render(
       <LangProvider initiale={lang}><TranscribePanel config={config} onCompleted={vi.fn()} /></LangProvider>)
     fireEvent.change(container.querySelector('input[type="file"]') as HTMLInputElement,
                      { target: { files: [new File(['a'], 'rachat.wav', { type: 'audio/wav' })] } })
-    const groupe = screen.getByRole('group', { name: legende })
-    await user.click(within(groupe).getByRole('button', { name: new RegExp(`^${enLigne}`) }))
-    const enLigneRadios = () => within(groupe).getAllByRole('radio').filter((r) => !/MLX/.test(r.closest('label')?.textContent ?? ''))
-    expect(enLigneRadios().length).toBeGreaterThan(0)
-    for (const radio of enLigneRadios()) expect(radio).not.toBeDisabled()
     await user.selectOptions(screen.getByRole('combobox', { name: champ }), 'ultra_confidential')
-    for (const radio of enLigneRadios()) expect(radio).toBeDisabled()                  // aucun fournisseur en ligne ne se choisit
-    expect(within(groupe).getByText(new RegExp(localSeul))).toBeInTheDocument()       // et la section le dit
-    expect(within(groupe).getAllByText(new RegExp(raison)).length).toBeGreaterThan(0)  // chaque ligne dit pourquoi
+    expect(screen.queryByRole('button', { name: /^(En ligne|Online)/ })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: bouton }))
+    const options = vi.mocked(submitTranscribe).mock.calls[0][1]
+    expect(options).toMatchObject({ audioSurCeMac: true, sensitivity: 'ultra_confidential' })
+    expect(options).not.toHaveProperty('llm_provider')
   })
 })
 
@@ -85,12 +86,11 @@ it('un document ultra-confidentiel génère son compte-rendu en local, même si 
   await user.click(screen.getByRole('button', { name: 'Rédiger le compte rendu' }))
 
   // Le fournisseur en ligne retenu est refusé : le local est présélectionné, et seul lui part.
-  const choix = await screen.findByRole('radio', { name: /MLX/ })
+  const choix = await screen.findByRole('radio', { name: /^(En local|Local)$/ })
   expect(choix).toBeChecked()
   expect(screen.getByRole('radio', { name: /OpenAI/ })).toBeDisabled()
   await user.click(screen.getByRole('button', { name: 'Rédiger ce compte rendu' }))
-  await waitFor(() => expect(lancerCompteRendu).toHaveBeenCalledWith('rachat.md', 'P1', 'mlx'))
-  expect(makeReport).not.toHaveBeenCalled()
+  await waitFor(() => expect(lancerCompteRendu).toHaveBeenCalledExactlyOnceWith('rachat.md', 'P1', 'mlx'))
 })
 
 describe.each([

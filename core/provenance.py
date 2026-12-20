@@ -40,8 +40,10 @@ AUDIO_NORMALIZATION_VERSION = 1
 # politique déclarée dans `core/stt.py` et transmise par l'appelant. Deux
 # constantes pour la même chose, c'est deux occasions de diverger — et la
 # précédente décrivait un filtre qui ne tournait plus depuis un mois.
-DIARIZATION_MERGE_VERSION = 1
-PROFILING_PROMPT_VERSION = 1
+# v2 : les phrases des petits locuteurs sont réattribuées avant la numérotation.
+DIARIZATION_MERGE_VERSION = 2
+# v2 : l'invite du profil ne demande plus le « ton » de chaque locuteur (le document ne l'écrivait plus).
+PROFILING_PROMPT_VERSION = 2
 REPORT_PROMPT_VERSION = 4
 GENRE_CLASSIFIER_VERSION = 2
 # v2 : `analyse_sportive` passe de 5 à 8 rubriques (contexte,
@@ -70,6 +72,7 @@ _TRANSCRIPT_IMPLEMENTATION = (
     "core/provenance.py",
     "core/stt.py",
     "core/stt_base.py",
+    "core/stt_cohere.py",
     "core/stt_mistral.py",
     "core/stt_whisper.py",
     "core/writer_md.py",
@@ -91,6 +94,7 @@ _REPORT_IMPLEMENTATION = (
     "core/writer_md.py",
 )
 
+_GIT_REVISION = re.compile(r"[0-9a-fA-F]{40}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
@@ -106,9 +110,20 @@ def _application_version(root: Path | None = None) -> str:
         return "unknown"
 
 
+def _archive_revision(root: Path) -> str:
+    try:
+        revision = (root / "REVISION").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return "unknown"
+    return revision.lower() if _GIT_REVISION.fullmatch(revision) else "unknown"
+
+
 def _git_state(root: Path | None = None) -> dict[str, str | bool | None]:
     """Révision et état suivi, sans publier le détail des fichiers modifiés."""
     cwd = root or config.ROOT
+    # Une archive copiée dans un autre dépôt ne doit pas hériter de son HEAD.
+    if not (cwd / ".git").exists():
+        return {"revision": _archive_revision(cwd), "dirty": None}
     try:
         revision = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -130,8 +145,8 @@ def _git_state(root: Path | None = None) -> dict[str, str | bool | None]:
             timeout=2,
         ).stdout
     except (OSError, subprocess.SubprocessError):
-        return {"revision": "unknown", "dirty": None}
-    if not re.fullmatch(r"[0-9a-fA-F]{40}", revision):
+        return {"revision": _archive_revision(cwd), "dirty": None}
+    if not _GIT_REVISION.fullmatch(revision):
         revision = "unknown"
     return {"revision": revision.lower(), "dirty": bool(status.strip())}
 
@@ -206,8 +221,11 @@ def transcript_fingerprint(
     artifact_policy_version: int,
     derived_from_document_id: str | None = None,
     diarization_model: str | None = None,
+    diarization_merge_version: int = 1,
+    small_speakers_removed: Sequence[str] = (),
     profiling_model: str | None = None,
     profiling_prompt_cache_size: int | None = None,
+    language_decision: dict | None = None,
 ) -> dict[str, Any]:
     """Fingerprint des réglages EFFECTIFS d'une nouvelle transcription.
 
@@ -261,6 +279,9 @@ def transcript_fingerprint(
             "chunk_seconds": config.STT_CHUNK_SEC,
             "cut_search_seconds": config.STT_CUT_SEARCH_SEC,
             "timestamps": timestamps,
+            # Garde sur la langue (`core/langue_parole.py`) : comment la langue a été décidée.
+            # Absente pour un moteur sans garde (Voxtral) et pour un document d'avant la garde.
+            **({"language_decision": language_decision} if language_decision is not None else {}),
         },
         "artifacts": {
             # L'état FERMÉ, pas un booléen : « pas de rapport » et « rapport
@@ -274,7 +295,9 @@ def transcript_fingerprint(
             "enabled": diarized,
             "model": (diarization_model or config.DIARIZATION_MODEL) if diarized else None,
             "speaker_count_constraint": "auto",
-            "merge_version": DIARIZATION_MERGE_VERSION,
+            # Un point de reprise ancien ne contient pas la version : il précède la règle.
+            "merge_version": diarization_merge_version,
+            **({"small_speakers_removed": list(small_speakers_removed)} if small_speakers_removed else {}),
         },
         "profiling": {
             "enabled": profiled,
@@ -354,5 +377,24 @@ def report_fingerprint(
             "number_guard_enabled": config.FACTCHECK_NUMBERS,
             "citation_contract_version": CITATION_CONTRACT_VERSION,
         },
+    })
+    return _seal(payload)
+
+
+def rapport_structure(*, source_pipeline: object, provider: str, model: str, language: str, genre: str,
+                      version: int) -> dict:
+    fichiers = (
+        "core/experimental/app_report.py", "core/compte_rendu/chaine.py", "core/compte_rendu/citations.py",
+        "core/compte_rendu/contrat.py", "core/compte_rendu/fournisseurs.py", "core/compte_rendu/heures.py",
+        "core/compte_rendu/rendu.py", "core/llm.py", "core/report.py",
+        "core/compte_rendu/transcription.py", f"core/compte_rendu/gabarits/{genre}.yaml",
+    )
+    payload = _base("report", REPORT_PIPELINE_VERSION + 1, fichiers)
+    payload.update({
+        "source": _source_pipeline(source_pipeline),
+        "llm": {"provider": provider, "model": model, "language": language,
+                "temperature": None if provider in ("anthropic", "openai") else 0,
+                "seed": None if provider in ("anthropic", "openai", "ovh") else 1},
+        "template": {"genre": genre, "template_version": version},
     })
     return _seal(payload)

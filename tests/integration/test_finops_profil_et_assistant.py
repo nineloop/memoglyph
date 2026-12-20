@@ -101,7 +101,7 @@ def test_un_profil_apparait_dans_usage_avec_son_projet(fournisseur, usage_db, is
     monkeypatch.setattr(profiling.llm, "chat_json", chat_json)
 
     out_path, _contenu = pipeline.run(source, engine_name="whisper", language="fr",
-                                      profile_on=True, report_on=False, llm_provider=fournisseur,
+                                      profile_on=True, llm_provider=fournisseur,
                                       output_dir=dossier)
 
     meta, _ = library._split_frontmatter(out_path.read_text(encoding="utf-8"))

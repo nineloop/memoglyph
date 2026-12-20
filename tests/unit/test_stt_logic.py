@@ -68,10 +68,10 @@ def test_unload_libere_le_cache():
     assert stt.get_engine("whisper") is not a
 
 
-def test_le_defaut_est_whisper():
+def test_le_defaut_est_cohere():
     stt.unload()
-    assert stt.get_engine().name == "whisper"
-    assert stt.DEFAULT_ENGINE == "whisper"
+    assert stt.get_engine().name == "cohere"
+    assert stt.DEFAULT_ENGINE == "cohere"
 
 
 # --- Conversion des segments -------------------------------------------------

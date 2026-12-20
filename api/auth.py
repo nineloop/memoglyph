@@ -137,6 +137,18 @@ def _connexion() -> sqlite3.Connection:
             cree_le TEXT NOT NULL,
             dernier_usage TEXT
         );
+        CREATE TABLE IF NOT EXISTS envois_termines (
+            compte_id TEXT NOT NULL REFERENCES utilisateurs(id) ON DELETE CASCADE,
+            document_id TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            PRIMARY KEY (compte_id, document_id)
+        );
+        CREATE INDEX IF NOT EXISTS envois_termines_empreinte ON envois_termines (compte_id, sha256);
+        CREATE TABLE IF NOT EXISTS services_compte (
+            compte_id TEXT PRIMARY KEY REFERENCES utilisateurs(id) ON DELETE CASCADE,
+            transcription TEXT,
+            assistant TEXT
+        );
     """)
     # Magasin créé avant la colonne `actif` : on l'ajoute, tous actifs.
     colonnes = {ligne["name"] for ligne in con.execute("PRAGMA table_info(utilisateurs)")}
@@ -208,6 +220,17 @@ def lister_comptes() -> list[dict]:
     return [{"identifiant": ligne["identifiant"], "admin": bool(ligne["admin"]),
              "actif": bool(ligne["actif"]), "cree_le": ligne["cree_le"]}
             for ligne in lignes]
+
+
+def compte_unique_actif() -> tuple[Utilisateur, datetime] | None:
+    """Compte d'une installation qui n'en a qu'un, même en comptant les désactivés."""
+    with closing(_connexion()) as con:
+        lignes = con.execute("SELECT id, identifiant, admin, actif, cree_le FROM utilisateurs LIMIT 2").fetchall()
+    if len(lignes) != 1 or not lignes[0]["actif"]:
+        return None
+    ligne = lignes[0]
+    utilisateur = Utilisateur(ligne["id"], ligne["identifiant"], bool(ligne["admin"]))
+    return utilisateur, datetime.fromisoformat(ligne["cree_le"])
 
 
 def desactiver_compte(identifiant: str) -> None:
@@ -386,6 +409,14 @@ def utilisateur_actif(identifiant: str) -> Optional[Utilisateur]:
     return None if ligne is None else Utilisateur(ligne["id"], ligne["identifiant"], bool(ligne["admin"]))
 
 
+def utilisateur_actif_par_id(compte_id: str) -> Optional[Utilisateur]:
+    """Identité d'un compte à revérifier avant un traitement mis en file."""
+    with closing(_connexion()) as con:
+        ligne = con.execute("SELECT id, identifiant, admin FROM utilisateurs WHERE id = ? AND actif = 1",
+                            (compte_id,)).fetchone()
+    return None if ligne is None else Utilisateur(ligne["id"], ligne["identifiant"], bool(ligne["admin"]))
+
+
 def utilisateur_de_session(jeton: Optional[str]) -> Optional[Utilisateur]:
     if not jeton:
         return None
@@ -542,10 +573,8 @@ def regler_cloud_ultra(utilisateur: Utilisateur, autorise: bool) -> dict:
 CLES_RETENUES: tuple[str, ...] = ("fournisseur", "langue", "resultats", "sensibilite")
 
 
-def reglages_traitement(utilisateur: Utilisateur) -> Optional[dict]:
-    """Les réglages retenus par le compte, ou `None` si rien n'a été retenu. Seules les clés de `CLES_RETENUES` sortent."""
-    with closing(_connexion()) as con:
-        ligne = con.execute("SELECT reglages_traitement FROM utilisateurs WHERE id = ?", (utilisateur.id,)).fetchone()
+def _lire_reglages(con: sqlite3.Connection, compte_id: str) -> Optional[dict]:
+    ligne = con.execute("SELECT reglages_traitement FROM utilisateurs WHERE id = ?", (compte_id,)).fetchone()
     if ligne is None or not ligne["reglages_traitement"]:
         return None
     try:
@@ -555,16 +584,89 @@ def reglages_traitement(utilisateur: Utilisateur) -> Optional[dict]:
     return {cle: valeur[cle] for cle in CLES_RETENUES if cle in valeur} if isinstance(valeur, dict) else None
 
 
+def reglages_traitement(utilisateur: Utilisateur) -> Optional[dict]:
+    """Les réglages retenus par le compte, ou `None` si rien n'a été retenu. Seules les clés de `CLES_RETENUES` sortent."""
+    with closing(_connexion()) as con:
+        return _lire_reglages(con, utilisateur.id)
+
+
+def _ecrire_reglages(con: sqlite3.Connection, compte_id: str, reglages: dict) -> None:
+    brut = json.dumps(reglages, ensure_ascii=False, sort_keys=True)
+    con.execute("UPDATE utilisateurs SET reglages_traitement = ? WHERE id = ?", (brut, compte_id))
+
+
 def regler_traitement(utilisateur: Utilisateur, reglages: dict) -> dict:
     """Retient ces réglages pour CE compte (ils remplacent les précédents) ; rend ce qui est relu. Une clé hors de
     `CLES_RETENUES` est refusée (`ErreurAuth`), jamais ignorée en silence."""
     inconnues = set(reglages) - set(CLES_RETENUES)
     if inconnues:
         raise ErreurAuth(f"Réglage non retenu : {', '.join(sorted(inconnues))}.")
-    brut = json.dumps({cle: reglages[cle] for cle in CLES_RETENUES if cle in reglages}, ensure_ascii=False, sort_keys=True)
     with closing(_connexion()) as con, con:
-        con.execute("UPDATE utilisateurs SET reglages_traitement = ? WHERE id = ?", (brut, utilisateur.id))
+        _ecrire_reglages(con, utilisateur.id, reglages)
     return reglages_traitement(utilisateur) or {}
+
+
+def regler_transcription(
+    utilisateur: Utilisateur, *, langue: str, locuteurs: bool | None, sensibilite: str | None, fournisseur_par_defaut: str,
+) -> dict:
+    """Enregistre le dépôt sans écraser un changement de fournisseur intervenu depuis l'ouverture d'Ajouter."""
+    with closing(_connexion()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        reglages = _lire_reglages(con, utilisateur.id) or {}
+        reglages.setdefault("fournisseur", fournisseur_par_defaut)
+        reglages["langue"] = langue
+        resultats = reglages.get("resultats")
+        resultats = resultats if isinstance(resultats, dict) else {}
+        reglages["resultats"] = {
+            "compte_rendu": resultats.get("compte_rendu", False),
+            "titre_resume": resultats.get("titre_resume", False),
+            "locuteurs": resultats.get("locuteurs", False) if locuteurs is None else locuteurs,
+        }
+        if sensibilite is None:
+            reglages.pop("sensibilite", None)
+        else:
+            reglages["sensibilite"] = sensibilite
+        _ecrire_reglages(con, utilisateur.id, reglages)
+    return reglages
+
+
+def _lire_services(con: sqlite3.Connection, compte_id: str) -> dict:
+    ligne = con.execute(
+        "SELECT transcription, assistant FROM services_compte WHERE compte_id = ?", (compte_id,),
+    ).fetchone()
+    reglages = _lire_reglages(con, compte_id) or {}
+    return {
+        "transcription": ligne["transcription"] if ligne else None,
+        "assistant": ligne["assistant"] if ligne else None,
+        "compte_rendu": reglages.get("fournisseur"),
+    }
+
+
+def services_du_compte(compte_id: str) -> dict:
+    with closing(_connexion()) as con:
+        return _lire_services(con, compte_id)
+
+
+def regler_services(utilisateur: Utilisateur, *, transcription: str | None = None,
+                     assistant: str | None = None, compte_rendu: str | None = None) -> dict:
+    """Les deux nouveaux choix sont indépendants des réglages historiques de traitement."""
+    with closing(_connexion()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        if transcription is not None or assistant is not None:
+            con.execute(
+                "INSERT INTO services_compte (compte_id, transcription, assistant) VALUES (?, ?, ?) "
+                "ON CONFLICT(compte_id) DO UPDATE SET "
+                "transcription = COALESCE(excluded.transcription, services_compte.transcription), "
+                "assistant = COALESCE(excluded.assistant, services_compte.assistant)",
+                (utilisateur.id, transcription, assistant),
+            )
+        if compte_rendu is not None:
+            reglages = _lire_reglages(con, utilisateur.id) or {}
+            reglages["fournisseur"] = compte_rendu
+            reglages.setdefault("langue", "")
+            reglages.setdefault("resultats", {"compte_rendu": False, "titre_resume": False, "locuteurs": False})
+            _ecrire_reglages(con, utilisateur.id, reglages)
+        return _lire_services(con, utilisateur.id)
 
 
 def cloud_ultra_autorise(identifiant: str) -> bool:

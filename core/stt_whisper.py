@@ -14,8 +14,13 @@ Seul moteur de Memoglyph.
 **Transcription progressive** : les fichiers longs sont transcrits par tranches
 (coupées sur un creux d'énergie pour ne pas tronquer un mot), ce qui permet
 d'afficher le texte au fil de l'eau et d'avoir une vraie barre de progression.
-La langue est détectée sur la 1re tranche puis **verrouillée** pour les
+La langue est décidée AVANT la première tranche, puis **verrouillée** pour les
 suivantes — sinon Whisper peut changer de langue d'une tranche à l'autre.
+
+**Garde sur la langue** (`core/langue_parole.py`) : sans langue demandée, la langue
+est détectée sur jusqu'à 30 s de PAROLE (silence et bruit du début retirés), pas sur
+les 30 premières secondes brutes ; la langue retenue dans le compte sert de dernier
+recours. La transcription elle-même et ses horodatages ne changent pas.
 """
 
 from __future__ import annotations
@@ -24,7 +29,7 @@ from pathlib import Path
 from typing import Optional
 
 from .config import SAMPLE_RATE, STT_CHUNK_SEC, STT_CUT_SEARCH_SEC, WHISPER_MODEL
-from . import artifacts, messages
+from . import artifacts, langue_parole, messages
 from .stt_base import PartialCb, Progress, Segment, Transcript
 
 # Sous cette durée, une fenêtre n'a pas assez d'audio pour un second décodage utile.
@@ -123,16 +128,48 @@ def _modele_en_cache(repo: str) -> bool:
     return False
 
 
+def _dossier_en_cache(repo: str) -> Optional[str]:
+    """Le dossier local d'un modèle Whisper déjà COMPLET dans le cache de Hugging Face, sans joindre le Hub ; sinon None.
+
+    `mlx_whisper` charge un identifiant de dépôt par `snapshot_download`, qui interrogeait le Hub à CHAQUE
+    chargement, modèle en cache compris. Un chemin local, lui, se charge sans réseau. « Complet » : la
+    configuration ET les poids, pour qu'un téléchargement interrompu reparte par le Hub au lieu d'échouer.
+    """
+    if Path(repo).exists():
+        return None  # déjà un chemin local : rien à résoudre
+    try:
+        from huggingface_hub import snapshot_download
+    except ImportError:  # paquet absent : `mlx_whisper` décidera
+        return None
+    try:
+        dossier = Path(snapshot_download(repo, local_files_only=True))
+    except Exception:  # noqa: BLE001 — absent du cache (premier usage) ou cache illisible
+        return None
+    poids = any((dossier / nom).exists() for nom in ("weights.safetensors", "weights.npz", "model.safetensors"))
+    return str(dossier) if (dossier / "config.json").exists() and poids else None
+
+
 class WhisperEngine:
     """Whisper MLX. `language=None` => détection automatique."""
 
     name = "whisper"
+    # Le pipeline transmet la langue de secours (celle du compte) aux seuls moteurs qui la lisent.
+    garde_langue = True
 
     def __init__(
         self, model_name: str = WHISPER_MODEL, language: Optional[str] = None
     ) -> None:
         self.model_name = model_name
         self.language = language  # None = auto-détection
+        self._source: Optional[str] = None
+
+    def _source_du_modele(self) -> str:
+        """Ce que reçoit `mlx_whisper` : le dossier local si le modèle est complet en cache, sinon l'identifiant
+        (premier usage : téléchargement). Résolu UNE fois et passé partout (transcription, second décodage,
+        détection de langue) : `ModelHolder` recharge le modèle dès que le chemin reçu change."""
+        if self._source is None:
+            self._source = _dossier_en_cache(self.model_name) or self.model_name
+        return self._source
 
     def _to_segments(
         self, result: dict, offset: float = 0.0, span: Optional[float] = None
@@ -162,7 +199,7 @@ class WhisperEngine:
             s0, s1 = int(debut * SAMPLE_RATE), min(len(audio), int(fin * SAMPLE_RATE))
             result = mlx_whisper.transcribe(
                 audio[s0:s1],
-                path_or_hf_repo=self.model_name,
+                path_or_hf_repo=self._source_du_modele(),
                 language=language,
                 word_timestamps=False,
                 condition_on_previous_text=False,
@@ -171,12 +208,47 @@ class WhisperEngine:
 
         return decoder
 
+    def _detecter(self, extrait) -> dict[str, float]:
+        """Probabilités par langue d'un extrait, avec le modèle que `mlx_whisper.transcribe`
+        charge et garde (`ModelHolder`) : jamais une seconde copie en mémoire."""
+        import mlx.core as mx
+        from mlx_whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
+        from mlx_whisper.transcribe import ModelHolder
+
+        model = ModelHolder.get_model(self._source_du_modele(), mx.float16)
+        mel = log_mel_spectrogram(extrait, n_mels=model.dims.n_mels, padding=N_SAMPLES)
+        _, probas = model.detect_language(pad_or_trim(mel, N_FRAMES, axis=-2).astype(mx.float16))
+        return probas
+
+    def _decider_langue(self, audio, langue_secours: Optional[str],
+                        progress: Optional[Progress]) -> langue_parole.DecisionLangue:
+        import numpy as np
+
+        connues: tuple[str, ...] = ()
+        if langue_secours:  # la liste ne sert qu'à valider la langue du compte
+            from mlx_whisper.tokenizer import LANGUAGES
+            connues = tuple(LANGUAGES)
+        decision = langue_parole.decider_langue(
+            # Seules les 10 premières minutes sont lues : ne pas copier tout le fichier.
+            np.asarray(audio[: int(langue_parole.PLAGE_S * SAMPLE_RATE)], dtype=np.float32),
+            demandee=self.language, secours=langue_secours,
+            detecter=self._detecter, connues=connues)
+        message = {
+            langue_parole.PAROLE: messages.langue_detectee_parole,
+            langue_parole.COMPTE: messages.langue_du_compte,
+            langue_parole.NON_CONFIRMEE: messages.langue_non_confirmee,
+        }.get(decision.source)
+        if progress and message:
+            progress(0.04, message(decision.langue, round(decision.parole_s)))
+        return decision
+
     def transcribe(
         self,
         wav_path: Path,
         *,
         progress: Optional[Progress] = None,
         on_partial: Optional[PartialCb] = None,
+        langue_secours: Optional[str] = None,
     ) -> Transcript:
         import mlx_whisper
         from mlx_whisper.audio import load_audio
@@ -193,37 +265,40 @@ class WhisperEngine:
 
         audio = load_audio(str(wav_path))
         total_sec = len(audio) / SAMPLE_RATE
+        decision = self._decider_langue(audio, langue_secours, progress)
+        langue = decision.langue
 
         # Fichier court (ou mode progressif désactivé) : une seule passe, comme avant.
         if STT_CHUNK_SEC <= 0 or total_sec <= STT_CHUNK_SEC * 1.5:
             result = mlx_whisper.transcribe(
                 audio,
-                path_or_hf_repo=self.model_name,
-                language=self.language,
+                path_or_hf_repo=self._source_du_modele(),
+                language=langue,
                 word_timestamps=False,
             )
             segments = self._to_segments(result)
             if on_partial and segments:
                 on_partial(segments)
             segments, _ = redecoder_boucles(
-                segments, self._decodeur(audio, result.get("language") or self.language))
+                segments, self._decodeur(audio, result.get("language") or langue))
             if progress:
                 progress(1.0, messages.transcription_terminee())
             return Transcript(
                 segments=segments,
                 full_text=" ".join(s.text for s in segments).strip(),
                 language=result.get("language"),
+                decision_langue=decision.provenance(),
             )
 
         # Transcription progressive, tranche par tranche.
         bounds = _cut_points(audio, STT_CHUNK_SEC)
         segments: list[Segment] = []
-        language = self.language
+        language = langue
         carry = ""  # fin du texte précédent : rend le contexte perdu à la coupe
         for i, (s0, s1) in enumerate(bounds):
             result = mlx_whisper.transcribe(
                 audio[s0:s1],
-                path_or_hf_repo=self.model_name,
+                path_or_hf_repo=self._source_du_modele(),
                 language=language,
                 word_timestamps=False,
                 initial_prompt=carry or None,
@@ -250,4 +325,5 @@ class WhisperEngine:
             segments=segments,
             full_text=" ".join(s.text for s in segments).strip(),
             language=language,
+            decision_langue=decision.provenance(),
         )

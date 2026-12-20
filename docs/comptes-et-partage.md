@@ -10,7 +10,7 @@ alors que l'écran « Créer le compte administrateur ». Pas d'inscription libr
 l'administrateur crée les autres comptes. Mot de passe oublié, sur la machine :
 `./memoglyph reset-password <identifiant>`.
 
-**Chaque compte ne voit que ses projets**, et son propre « Non classé ». Les
+**Chaque compte voit ses projets**, son propre « Non classé » et les projets que d’autres comptes lui ont partagés en lecture seule. Les
 projets d'une bibliothèque d'avant les comptes n'ont pas de propriétaire : seuls
 les administrateurs les voient. Pour les attribuer à un compte, simuler d'abord,
 puis appliquer : `./memoglyph attribuer-bibliotheque <identifiant>`, puis la même

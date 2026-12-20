@@ -1,0 +1,50 @@
+# Gabarit de compte rendu. Les rubriques sans éléments peuvent rester vides.
+id: analyse_sportive
+version: 2
+langue: fr
+genre: analyse_sportive
+description: "Commentaire ou débat sur un sport : matchs, joueurs, entraîneurs, saisons, résultats sportifs."
+
+consigne: >-
+  Tu rédiges le compte rendu d'une analyse sportive en français, à partir de sa transcription horodatée
+  (une ligne par réplique, au format [hh:mm:ss] S1 : texte ; la transcription automatique contient des erreurs de mots ;
+  chaque ligne porte l'étiquette de son locuteur (S1, S2…), qui n'est pas un prénom). Réponds en JSON selon le schéma, une rubrique par question :
+  {questions}
+  Règles : (1) chaque élément porte l'horodatage exact (hh:mm:ss) de la ligne où il est dit, recopié tel quel ;
+  (2) n'écris que ce que la transcription dit ; (3) si la réponse à une question est « aucun », laisse la liste vide ;
+  (4) le résumé fait 5 à 8 phrases.
+
+resume: true
+rubriques:
+  - id: contexte
+    titre: Événement et contexte
+    question: "De quel événement ou sujet parle-t-on, quand, et dans quel contexte antérieur cela s'inscrit-il (situation de départ, historique rappelé) ? Ne reprends que ce qui est dit."  # templates.py, analyse_sportive, fr[0]
+    champs: [texte, horodatage]
+  - id: faits
+    titre: Faits et résultats
+    question: "Quels faits, résultats, dates, scores, titres ou records sont établis par les intervenants ? N'ajoute aucun chiffre qui ne soit pas prononcé dans la transcription."  # templates.py, analyse_sportive, fr[1]
+    champs: [texte, horodatage]
+  - id: personnes
+    titre: Personnes nommées
+    question: "Quelles personnes sont nommées, et à quel titre (joueurs, entraîneurs, dirigeants, successeurs…) ? S'il n'y en a aucune, réponds « aucune »."  # templates.py, analyse_sportive, fr[2]
+    champs: [qui, quoi, horodatage]
+  - id: reussites_echecs
+    titre: Réussites et échecs
+    question: "Quelles réussites et quels échecs sont évoqués, et dans quelles circonstances (adversaire, compétition, manière) ?"  # templates.py, analyse_sportive, fr[3]
+    champs: [texte, horodatage]
+  - id: choix_affaires
+    titre: Choix et affaires marquants
+    question: "Quels choix marquants ou affaires sont rapportés (sélection, discipline, épisodes hors-terrain) ? S'il n'y en a aucun, réponds « aucun »."  # templates.py, analyse_sportive, fr[4]
+    champs: [texte, horodatage]
+  - id: methode
+    titre: Méthode et style
+    question: "Quelle méthode, quel style de jeu ou quelle approche sont décrits ou critiqués ? S'il n'y en a aucun, réponds « aucun »."  # templates.py, analyse_sportive, fr[5]
+    champs: [texte, horodatage]
+  - id: jugements
+    titre: Jugements des intervenants
+    question: "Quels jugements ou appréciations chaque intervenant défend-il, et sur qui ou quoi ? S'ils divergent, sur quels points ?"  # templates.py, analyse_sportive, fr[6]
+    champs: [texte, horodatage]
+  - id: perspectives
+    titre: Attentes et perspectives
+    question: "Quelles attentes, prédictions ou perspectives d'avenir sont exprimées, et par qui ? S'il n'y en a aucune, réponds « aucune »."  # templates.py, analyse_sportive, fr[7]
+    champs: [texte, horodatage]

@@ -1,379 +1,315 @@
-"""Compte-rendu LOCAL riche pour l'application (chemin produit).
-
-Route empruntée par l'app pour les runs LOCAUX (Qwen/MLX) : réutilise les mêmes
-étapes que le rapport expérimental (`run_stages`) mais ASSEMBLE un compte-rendu
-compatible avec la bibliothèque, la vue rapport et le retour-à-la-source de l'UI.
-
-Contrat de sortie IDENTIQUE au CR hérité (`core.report.make_report`) :
-`{name, content, genre, warnings, generation}`, document `type: report` écrit
-dans le dossier du transcript source puis indexé (FTS + sémantique).
-
-Compatibilité UI (vérifiée sur le code du front) :
-- citations cliquables = jetons INLINE `[source HH:MM:SS]` dans la partie
-  éditoriale, AVANT le marqueur `evidence` (seule cette partie reçoit le clic) ;
-- pas de tableau Markdown (le parseur de l'UI n'en rend pas) ;
-- marqueurs `evidence` / `generated-notices` conservés pour la vue rapport ;
-- l'interprétation (thèse/tensions) est visiblement étiquetée.
-
-N'est PAS derrière le drapeau expérimental : c'est le chemin LOCAL par défaut de
-l'app. Le drapeau ne gouverne plus que l'outil CLI d'artefacts `.experimental`.
-"""
+"""Génération structurée et publication des comptes rendus du produit."""
 from __future__ import annotations
 
 from datetime import datetime
+import json
+import logging
+import os
+from pathlib import Path
 from typing import Callable, Optional
 
-from core import attente_quota, config, docid, library, llm, provenance, semantic, writer_md
+from core import attente_quota, compte_rendu as cr, config, docid, erreurs, library, llm, messages, projects, provenance, semantic, writer_md
 from core import report_citations
 from core import sensitivity
+from core.compte_rendu.erreurs import ContexteDepasse
+from core.compte_rendu.fournisseurs import CLES, MAX_SORTIE_EN_LIGNE, MAX_SORTIE_LOCAL
+from core.compte_rendu.rendu import A_VERIFIER
+from core.llm_mlx import MlxLLMOutputLimitError
+from core.points_reprise import PointsReprise, RapportPrepare, ecrire_atomiquement
 
-from . import pipeline as _pipeline
-from . import prompts as _prompts
-from . import stages as _stages
-from .chunking import verifier_citable
+from .chunking import lire_repliques
+
+_MARGE_CONTEXTE = 512
+_FUSION_REPLI_S = 15
 
 
 def _fr(language: Optional[str]) -> bool:
     return (language or "fr").lower().startswith("fr")
 
 
-def make_local_report(
+def _publier_rapport(rapport: RapportPrepare, out_path: Path, src_path: Path | None, *, atomique: bool) -> dict:
+    from core import telemetry
+
+    warnings: list[str] = []
+    contenu = rapport.contenu
+    if atomique and out_path.exists():
+        texte = out_path.read_text(encoding="utf-8")
+        meta, _ = library._split_frontmatter(texte)
+        if meta.get("id") == rapport.id:
+            contenu = texte
+        else:
+            # Un autre dépôt a publié sous le nom réservé avant la coupure.
+            out_path = out_path.with_stem(f"{out_path.stem}-{rapport.id}")
+    if atomique:
+        ecrire_atomiquement(out_path, contenu.encode())
+    else:
+        out_path = writer_md.write_md(contenu, out_path)
+    telemetry.set_produced_artifact(rapport.id)
+    library.sync_file(out_path)
+    if src_path is not None:
+        library.ecrire_champ_meta(src_path, "report_error", None)
+    try:
+        semantic.index_name(out_path.name)
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"Compte rendu écrit mais absent de la recherche par le sens : {exc}")
+        print(f"[app_report] indexation sémantique ignorée : {exc}")
+    return {"name": out_path.name, "content": contenu, "genre": rapport.genre,
+            "warnings": warnings or None, "generation": rapport.generation}
+
+
+def _genre_de_la_reunion(
+    src_path: Path | None, meta: dict, body: str, langue: str, *, provider: str, envoi: sensitivity.Envois,
+    mistral_api_key: str | None = None, detail: dict | None = None, classer: bool = True,
+) -> str:
+    """Prend le genre du dossier réel. Seules les Visios non classées ont un genre par défaut."""
+    from core import report
+
+    projet = None
+    if src_path is not None:
+        try:
+            projet = projects.load(src_path.parent)
+        except projects.ProjectManifestError:
+            pass
+    if projet is not None:
+        if projet.genre is not None:
+            if detail is not None:
+                detail.update(source="projet", brut=None)
+            return projet.genre
+        capture = meta.get("capture")
+        if projet.kind == "inbox" and isinstance(capture, dict) and capture.get("mode") == "visio":
+            if detail is not None:
+                detail.update(source="visio", brut=None)
+            return projects.GENRE_DEFAUT
+    if not classer:
+        # Le gabarit d'un rapport en ligne se décide avant l'unique génération distante.
+        return "projet" if report.templates.est_type_reunion(report.type_du_profil(body)) else report.templates.GENERIC
+    return report.classify_genre(body, langue, provider=provider, mistral_api_key=mistral_api_key,
+                                 envoi=envoi, detail=detail)
+
+
+def _preparer_avec_contexte(
+    parole: str, meta: dict, genre: str, provider: str, modele: str,
+) -> tuple[cr.Preparation, cr.Reglages, dict, dict]:
+    gabarit = cr.charger_gabarit(genre)
+    schema = cr.schema_json(gabarit)
+    # Inkling garde le contexte de ses mesures ; le moteur provisoire, celui de son serveur.
+    contexte = config.INKLING_NUM_CTX if provider == "inkling" else config.LLM_NUM_CTX_MAX
+    reglages = cr.Reglages(modele=f"local:{modele}", max_sortie=MAX_SORTIE_LOCAL, contexte=contexte)
+    for fusion_s in (0, _FUSION_REPLI_S):
+        prep = cr.preparer_texte(parole, meta, gabarit, fusion_s=fusion_s)
+        lus = llm.compter_invite_json(prep.systeme, prep.transcript, schema, provider=provider)
+        compte = "tokenizer"
+        if lus is None:
+            compte = "estimation"
+            lus = cr.estimer(
+                prep, reglages, supplement_invite=json.dumps(schema, ensure_ascii=False),
+            )["jetons_lus_estimes"]
+        if lus + MAX_SORTIE_LOCAL + _MARGE_CONTEXTE <= contexte:
+            mesure = {"compte": compte, "jetons_invite": lus, "fusion_s": fusion_s}
+            return prep, reglages, schema, mesure
+    raise ContexteDepasse("La transcription est trop longue pour que le modèle puisse en produire un compte rendu.")
+
+
+def _produire_fournisseur(
+    prep: cr.Preparation, reglages: cr.Reglages, provider: str, modele: str,
+    envoi: sensitivity.Envois, mistral_api_key: str | None,
+) -> tuple[cr.Resultat, bool]:
+    from core import telemetry
+
+    nom_cle = CLES[provider]
+    cle = mistral_api_key if provider == "mistral" and mistral_api_key else getattr(config, nom_cle)
+    env = {nom_cle: cle}
+    if provider == "openai":
+        env.update({nom: os.getenv(nom, "") for nom in ("OPENAI_ORG_ID", "OPENAI_PROJECT_ID")})
+
+    ultra_autorise = False
+
+    def avant_envoi(fournisseur: str, sort: bool) -> None:
+        nonlocal ultra_autorise
+        ultra_autorise |= sensitivity.autoriser_envoi(envoi, local=not sort, fournisseur=fournisseur)
+
+    try:
+        try:
+            resultat = cr.produire(prep, reglages, jeton=cr.JETON_APPLICATION, avant_envoi=avant_envoi, env=env)
+        except (KeyError, IndexError, TypeError, json.JSONDecodeError):
+            raise cr.SortieInvalide("Le fournisseur n’a pas rendu une réponse structurée exploitable.") from None
+    except cr.ErreurChaine as exc:
+        if not isinstance(exc, cr.CleAbsente):
+            mesure = getattr(exc, "mesure", {})
+            telemetry.record_model_call(
+                provider=provider, model=modele, status="error", error_code=erreurs.code_de(exc)[0],
+                in_tok=mesure.get("jetons_lus"), out_tok=mesure.get("jetons_produits"),
+                usage_source="provider_reported", served_model=mesure.get("modele_reel"),
+            )
+        raise
+    mesure = resultat.mesure
+    telemetry.record_model_call(
+        provider=provider, model=modele, served_model=mesure.get("modele_reel"),
+        latency_s=mesure.get("temps_s"), in_tok=mesure.get("jetons_lus"), out_tok=mesure.get("jetons_produits"),
+        reasoning_tok=mesure.get("jetons_raisonnement"), usage_source="provider_reported",
+    )
+    return resultat, ultra_autorise
+
+
+def make_structured_report(
     name: str,
     *,
     provider: str = llm.FOURNISSEUR_DEFAUT,
-    seed: Optional[int] = None,
-    mistral_api_key: Optional[str] = None,
+    mistral_api_key: str | None = None,
     progress: Optional[Callable[[float, object], None]] = None,
+    reprise: PointsReprise | None = None,
 ) -> dict:
-    """Génère + sauvegarde le CR LOCAL riche d'un transcript. Contrat hérité."""
-    seed = config.EXPERIMENTAL_SEED if seed is None else seed
+    """Produit le CR structuré et publie le Markdown du produit."""
+    from core import report, telemetry
+
     item = library.get_transcript(name)
     if item is None:
-        raise ValueError(f"Transcript introuvable : {name}")
+        raise cr.FichierIntrouvable("Transcription introuvable")
     meta = item.get("meta") or {}
-    # Avant tout appel au modèle : sans réplique horodatée, rien à citer.
-    verifier_citable(item.get("body") or "")
-    # La règle d'envoi avant le premier appel (`sensitivity.controler`), avec
-    # l'autorisation du PROPRIÉTAIRE du projet du transcript. Chaque appel au modèle
-    # la relit ensuite par la façade : un réglage désactivé en cours de route arrête
-    # l'appel suivant.
+    src_path = library.transcript_path(name)
+    target_dir = src_path.parent if src_path is not None else writer_md.OUTPUT_DIR
+    if reprise:
+        prepare = reprise.lire("rapport_prepare", RapportPrepare)
+        if prepare:
+            return _publier_rapport(prepare, target_dir / prepare.nom, src_path, atomique=True)
+
+    provider = llm.fournisseur_compte_rendu(provider)
+    local = llm.est_local(provider)
     envoi = library.envoi_du_document(name, meta)
-    ultra_autorise = sensitivity.controler(envoi, local=llm.est_local(provider))
+    sensitivity.controler(envoi, local=local)
+    identite = report._identity_fields(meta)
+    body = item.get("body") or ""
+    repliques = lire_repliques(report.spoken_markdown(body))
+    if not repliques:
+        raise cr.TranscriptNonCitable("La transcription n'a pas de réplique horodatée.")
+    parole = "\n".join(replique.ligne() for replique in repliques)
+    titre = library.titre_lisible(meta.get("title"), meta.get("source"), nom=name)
+    langue = meta.get("language") or "fr"
+    modele = llm.modele_compte_rendu(provider)
+    # Le local écrit avec Inkling dans le processus ; le genre et le profilage restent au moteur choisi.
+    moteur_cr = llm.moteur_compte_rendu(provider)
+    if moteur_cr != provider:
+        modele = llm.modele_servi(moteur_cr)
+    if not modele:
+        raise cr.ModeleInconnu("Aucun modèle n’est configuré pour ce fournisseur.")
+    fournisseur_natif = provider in CLES
 
-    # Une EXÉCUTION FinOps (best-effort, dark) borne toute la génération : les
-    # appels modèle des étapes ET du classifieur de genre s'y rattachent via
-    # `contextvars`. N'altère aucun contrat produit ; hors contexte, la
-    # télémétrie serait simplement un no-op.
-    from core import telemetry  # noqa: PLC0415
-
-    # Le quota d'un fournisseur nommé atteint (429) : le moteur attend le délai annoncé puis réessaie, et la pause se DIT dans la
-    # progression (à la dernière fraction, puis la dernière étape est republiée). Le contexte est ouvert ICI, dans le fil qui exécute
-    # le traitement, et couvre les étapes comme le classifieur de genre. Ouvert dans un traitement déjà ouvert (une transcription),
-    # il en partage le plafond.
-    with telemetry.execution(
-        kind="report",
-        document_id=meta.get("id"),
-        meeting_id=meta.get("meeting_id"),
-        project_id=meta.get("project_id"),
-        provider=provider,
-        model=llm.modele_servi(provider),
-    ) as execution, attente_quota.suivre(progress) as _progress:
-        out = _pipeline.run_stages(name, item, provider=provider, seed=seed,
-                                   mistral_api_key=mistral_api_key, progress=_progress,
-                                   envoi=envoi)
-
-        # Genre : réutilise le classifieur hérité (même moteur) pour l'étiquette UI.
-        # Il ne lève jamais (retombe sur « generique ») — import paresseux pour ne
-        # pas charger `core.report` sur le chemin par défaut.
-        from core import report as _report  # noqa: PLC0415
-        # `detail` : d'où vient le genre et la réponse BRUTE du classifieur ; gardés dans le diagnostic et dans le
-        # résultat, jamais dans le front matter (un modèle peut répéter du transcript).
-        detail_genre: dict = {}
-        with telemetry.stage("genre"):
-            genre = _report.classify_genre(item.get("body") or "", out["language"],
-                                           provider=provider, mistral_api_key=mistral_api_key,
-                                           envoi=envoi, detail=detail_genre)
-        out["diag"]["genre"] = dict(detail_genre)
-
-        # Découplage ECL / CR : le CR n'extrait plus les faits de la réunion. Ils se
-        # lancent à part, à la demande (onglet « Faits », route POST de la réunion) ou par
-        # `memoglyph ecl-extraire` ; les rubriques du CR viennent des seules unités.
-        warnings: list[str] = []
-
-        # ULID STABLE du CR, minté ICI pour rattacher l'exécution FinOps à l'artefact produit
-        # par un ID (pas par un nom de fichier fragile). Le même id est écrit dans le
-        # front-matter du CR → liaison version-de-rapport ↔ exécution robuste au renommage.
-        report_id = docid.nouveau()
-        # Un document devenu ultra-confidentiel EN COURS, parti avec autorisation : la
-        # façade a marqué l'exécution (`sensitivity.tracer`), la provenance le dit (T3).
-        ultra_autorise = ultra_autorise or bool(getattr(execution, "envoi_ultra_autorise", False))
-        content = _assemble_app_report(name, meta, genre, out, report_id=report_id,
-                                       ultra_autorise=ultra_autorise,
-                                       modeles_servis=list(getattr(execution, "modeles_servis", []) or []))
-
-        # Stockage IDENTIQUE au CR hérité : dossier du transcript source, index FTS +
-        # sémantique. Le CR reste dans le projet de sa source.
-        src_path = library.transcript_path(name)
-        target_dir = src_path.parent if src_path is not None else writer_md.OUTPUT_DIR
-        out_path = writer_md.write_md(
-            content, writer_md.unique_path(f"{out['title']} — CR", target_dir)
-        )
-        telemetry.set_produced_artifact(report_id)
-        library.sync_file(out_path)
-        # Un CR réussi lève la réserve laissée par un échec précédent.
-        if src_path is not None:
-            library.ecrire_champ_meta(src_path, "report_error", None)
+    def generer(prep: cr.Preparation, reglages: cr.Reglages) -> tuple[str, dict]:
         try:
-            semantic.index_name(out_path.name)
-        except Exception as exc:  # noqa: BLE001
-            warnings.append(f"Compte rendu écrit mais absent de la recherche par le sens : {exc}")
-            print(f"[app_report] indexation sémantique ignorée : {exc}")
+            if moteur_cr == "inkling":
+                llm.unload("mlx")  # le serveur du genre rend sa mémoire avant qu'Inkling ne charge la sienne
+            donnees = llm.chat_json(prep.systeme, prep.transcript, provider=moteur_cr,
+                                     model=modele, max_tokens=reglages.max_sortie, schema=schema,
+                                     retries=0, temperature=0, seed=1, envoi=envoi,
+                                     **({"recontroler_aux_essais": True} if not local else {}))
+        except MlxLLMOutputLimitError:
+            raise cr.SortieTronquee("Le modèle a atteint son plafond de sortie.") from None
+        except llm.LLMMalformedOutputError as exc:
+            if exc.finish_reason == "length":
+                raise cr.SortieTronquee("Le modèle a atteint son plafond de sortie.") from None
+            raise cr.SortieInvalide("La réponse du modèle n'est pas un objet JSON exploitable.") from None
+        except llm.LLMError:
+            if not local:
+                raise
+            raise cr.ServeurInjoignable("Le moteur local n'a pas rendu de réponse exploitable.") from None
+        mesure = dict(mesure_invite)
+        if moteur_cr == "inkling":
+            # Le chargement, la génération et la mémoire de MLX sont mesurés dans le processus.
+            mesure.update(getattr(llm.moteur("inkling"), "derniere_mesure", {}) or {})
+        modeles_servis = getattr(execution, "modeles_servis", None)
+        if modeles_servis:
+            mesure["modele_reel"] = modeles_servis[-1]
+        return json.dumps(donnees, ensure_ascii=False), mesure
 
-        return {"name": out_path.name, "content": content, "genre": genre,
-                "warnings": warnings or None,
-                "generation": {"engine": "local_hybrid_v1", **out["diag"]["totals"],
-                               "classifieur": dict(detail_genre)}}
+    with telemetry.execution(kind="report", document_id=meta.get("id"), meeting_id=meta.get("meeting_id"),
+                             project_id=meta.get("project_id"), provider=provider, model=modele) as execution, \
+            attente_quota.suivre(progress) as avancer:
+        avancer(0.05, messages.compte_rendu_extraction())
+        with telemetry.stage("genre"):
+            genre = _genre_de_la_reunion(src_path, meta, body, langue, provider=provider, envoi=envoi, classer=local)
+        avancer(0.15, messages.compte_rendu_organisation())
+        metadonnees = {**meta, "title": titre}
+        if local:
+            prep, reglages, schema, mesure_invite = _preparer_avec_contexte(
+                parole, metadonnees, genre, moteur_cr, modele,
+            )
+        else:
+            gabarit = cr.charger_gabarit(genre)
+            prep = cr.preparer_texte(parole, metadonnees, gabarit)
+            schema = cr.schema_json(gabarit)
+            mesure_invite = {}
+            # Les autres moteurs du produit restent derrière la façade LLM, qui contrôle aussi les modèles gratuits.
+            prefixe = provider if fournisseur_natif else "local"
+            reglages = cr.Reglages(modele=f"{prefixe}:{modele}", max_sortie=MAX_SORTIE_EN_LIGNE)
+        avancer(0.2, messages.compte_rendu_redaction())
+        with telemetry.stage("report"):
+            try:
+                if fournisseur_natif:
+                    resultat, ultra_autorise = _produire_fournisseur(
+                        prep, reglages, provider, modele, envoi, mistral_api_key,
+                    )
+                else:
+                    try:
+                        resultat = cr.produire(prep, reglages, jeton=cr.JETON_APPLICATION, generer=generer)
+                    finally:
+                        if moteur_cr == "inkling":
+                            llm.unload("inkling")  # rendu à la fin de chaque compte rendu, avant tout pyannote
+                    ultra_autorise = bool(getattr(execution, "envoi_ultra_autorise", False))
+            except (cr.SortieTronquee, cr.SortieInvalide) as exc:
+                dossier = (reprise.dossier / "diagnostic_compte_rendu" if reprise else
+                           config.CACHE_DIR / "echecs_compte_rendu" / identite["source_document_id"])
+                try:
+                    cr.ecrire_echec(exc, dossier)
+                except OSError:
+                    logging.getLogger(__name__).warning("Diagnostic d'échec du compte rendu indisponible")
+                raise
+
+        identifiant = docid.nouveau()
+        contenu = _assembler_rapport_structure(
+            resultat, name, identite, langue, identifiant, provider=provider, local=local,
+            ultra_autorise=ultra_autorise,
+        )
+        chemin = writer_md.unique_path(f"{titre} — CR", target_dir)
+        rapport = RapportPrepare(id=identifiant, nom=chemin.name, contenu=contenu, genre=genre,
+                                 generation={"engine": "un_appel_v1", **resultat.mesure})
+        if reprise:
+            reprise.ecrire("rapport_prepare", rapport)
+        return _publier_rapport(rapport, chemin, src_path, atomique=reprise is not None)
 
 
-# Rubriques du CR : (type d'unité, intitulé FR, intitulé EN), dans l'ordre du document.
-RUBRIQUES = (("decision", "Décisions", "Decisions"), ("action", "Actions", "Actions"),
-             ("open_question", "Questions ouvertes", "Open questions"))
-def _type_de_rubrique(support, byid: dict) -> Optional[str]:
-    """Le type de rubrique d'une phrase : celui de la première de ses unités qui en a un."""
-    kinds = {byid[g]["kind"] for g in (support or []) if g in byid}
-    return next((k for k, _fr, _en in RUBRIQUES if k in kinds), None)
-
-
-def _repartir_en_rubriques(rendered: dict, byid: dict) -> tuple[list[dict], dict]:
-    """(lignes des rubriques, rendu restant) : une phrase en rubrique quitte sa section.
-
-    Une ligne est la phrase rendue (étape 6) de son unité, passée par le garde de
-    l'étape 7 ; pour les strates SECONDARY et CLOSING, le texte verbatim de l'unité,
-    comme ces strates le rendent déjà. La strate NOISE reste hors du corps. Rien
-    n'est réécrit ni dupliqué : chaque phrase est rendue une fois, ici ou dans sa
-    section.
-    """
-    lignes: list[dict] = []
-    sections = []
-    for sec in rendered["sections"]:
-        restantes = []
-        for phrase in sec["sentences"]:
-            kind = _type_de_rubrique(phrase["support"], byid)
-            if kind is None:
-                restantes.append(phrase)
-                continue
-            unites = [byid[g] for g in phrase["support"] if g in byid]
-            lignes.append({"kind": kind, "text": phrase["text"], "support": phrase["support"],
-                           "start": min(u["start"] for u in unites),
-                           "owner": next((u.get("owner") for u in unites
-                                          if u["kind"] == "action" and u.get("owner")), None)})
-        sections.append({**sec, "sentences": restantes})
-    restant = {**rendered, "sections": sections}
-    for strate in ("secondary", "closing"):
-        gardees = []
-        for r in rendered.get(strate) or []:
-            if r.get("kind") in _prompts.RUBRIC_KINDS:
-                lignes.append({"kind": r["kind"], "text": r["text"], "support": [r["gid"]],
-                               "start": r["start"], "owner": (byid.get(r["gid"]) or {}).get("owner")})
-            else:
-                gardees.append(r)
-        restant[strate] = gardees
-    return lignes, restant
-
-
-def _avec_porteur(texte: str, porteur: Optional[str], fr: bool) -> str:
-    """Le porteur, quand le texte ne le porte pas déjà ; libellé fixe, aucune rédaction."""
-    if not porteur or _stages._mots(porteur) in _stages._mots(texte):
-        return texte
-    return f"{texte} (porteur : {porteur})" if fr else f"{texte} (owner: {porteur})"
-
-
-def _assemble_app_report(name: str, meta: dict, genre: str, out: dict,
-                         report_id: Optional[str] = None, ultra_autorise: bool = False,
-                         modeles_servis: Optional[list] = None) -> str:
-    struct, rendered = out["struct"], out["rendered"]
-    units, diag = out["units"], out["diag"]
-    title, language = out["title"], out["language"]
-    byid = {u["gid"]: u for u in units}
-    fr = _fr(language)
-
-    def _src(support) -> str:
-        # Jetons INLINE cliquables (retour-à-la-source de l'UI).
-        toks = [f"[source {byid[g]['start']}]" for g in (support or []) if g in byid]
-        return " ".join(toks)
-
-    # Unités du corps (thèmes T*) qu'aucune phrase rendue ne cite : phrase refusée
-    # par le garde, appel de rendu sans réponse, thème au-delà des cinq rendus.
-    # Elles sont déclarées, horodatage et type seulement : leur texte, réécrit
-    # par le modèle, n'a pas passé le garde.
-    rendues = {g for sec in rendered["sections"] for s in sec["sentences"] for g in s["support"]}
-    non_rendues = sorted((g for g, b in (out.get("final") or {}).items()
-                          if b in _stages.THEMES and g in byid and g not in rendues),
-                         key=lambda g: (byid[g]["start"], int(g[1:]) if g[1:].isdigit() else 0))
-
-    from core import report as _report  # noqa: PLC0415
-    modele_reel = llm.modele_servi(diag["provider"])
-    now = datetime.now()
-    failed = diag["stages"]["stage1_extract"]["failed_chunks"]
-    fm = {
-        "id": report_id or docid.nouveau(),
-        **_report._identity_fields(meta),
-        "title": f"{title} — compte rendu",
-        "date": now.strftime("%Y-%m-%d"),
-        "type": "report",
-        "source_transcript": name,
-        # Le niveau de la réunion à la génération, noté pour mémoire (même règle que
-        # le CR cloud) : celui qui s'applique reste celui de la réunion.
+def _assembler_rapport_structure(resultat: cr.Resultat, nom: str, identite: dict[str, str],
+                                langue: str, identifiant: str, *, provider: str, local: bool,
+                                ultra_autorise: bool) -> str:
+    meta = resultat.meta
+    date = datetime.now()
+    francais = _fr(langue)
+    genre = resultat.gabarit.id
+    titre = meta["title"]
+    front = {
+        "id": identifiant, **identite, "title": f"{titre} — compte rendu" if francais else f"{titre} — report",
+        "date": date.date().isoformat(), "type": "report", "source_transcript": nom,
         "sensitivity": library.sensibilite_effective(meta.get("sensitivity"), meta.get("meeting_id"),
                                                      meta.get("project_id")),
-        # Présent seulement quand ce CR ultra-confidentiel a été produit par un fournisseur
-        # cloud sous l'autorisation du propriétaire : la provenance le dit.
+        "language": langue, "model": resultat.etiquette, "generated_at": date.isoformat(timespec="seconds"),
         "envoi_ultra_autorise": True if ultra_autorise else None,
-        "language": language,
-        "model": modele_reel,
-        "generated_at": now.strftime("%Y-%m-%dT%H:%M:%S"),
-        "genre": genre,
-        "report_engine": "local_hybrid_v1",
-        # Les modèles qui ont RÉELLEMENT répondu quand le fournisseur en choisit un par appel (un routeur) : `model` ne dit alors
-        # que le nom demandé. Absent pour un fournisseur qui n'en dit rien.
-        "models_served": list(modeles_servis) if modeles_servis else None,
-        # Réserves surfacées par l'aside qualité (tableaux) — jamais de perte
-        # silencieuse : les tranches d'extraction en échec sont déclarées.
-        "map_chunks_failed": failed or None,
-        "units_not_rendered": len(non_rendues) or None,
-        # Diagnostic de strates (ignoré par l'UI mais tracé) — invariant de
-        # partition déjà garanti en amont.
-        "tier_counts": {k: diag["totals"][k] for k in
-                        ("main_units", "secondary_units", "closing_units",
-                         "noise_units_omitted")},
-        "pipeline": provenance.report_fingerprint(
-            source_pipeline=meta.get("pipeline"),
-            model=modele_reel,
-            language=language,
-            genre=genre,
-            num_ctx=config.EXPERIMENTAL_CHUNK_TOKENS,
-            questions=[],
-            prompt_cache_size=llm.taille_cache_prompts(diag["provider"]),
-        ),
+        "genre": genre, "report_engine": "un_appel_v1",
+        "pipeline": provenance.rapport_structure(source_pipeline=meta.get("pipeline"), provider=provider,
+                                                 model=resultat.etiquette, language=langue, genre=genre,
+                                                 version=resultat.gabarit.version),
     }
-
-    heading = "Compte rendu" if fr else "Report"
-    p: list[str] = [f"# {heading} — {title}", ""]
-
-    # --- Couche INTERPRÉTATION (visiblement étiquetée) ---
-    thesis = struct.get("thesis") or {}
-    tensions = struct.get("tensions") or []
-    if thesis.get("text") or tensions:
-        p += [("## Lecture (interprétation)" if fr else "## Reading (interpretation)"), ""]
-        p += [("*Interprétation appuyée sur les unités citées, non vérifiée mot à mot.*"
-               if fr else
-               "*Interpretation grounded in the cited units, not verbatim-verified.*"), ""]
-        if thesis.get("text"):
-            lbl = "Thèse (interprétation)" if fr else "Thesis (interpretation)"
-            p += [f"**{lbl} :** {thesis['text']} {_src(thesis.get('support'))}".rstrip(), ""]
-        if tensions:
-            p += [("### Tensions (interprétation)" if fr else "### Tensions (interpretation)"), ""]
-            for t in tensions:
-                if t.get("text"):
-                    p.append(f"- {t['text']} {_src(t.get('support'))}".rstrip())
-            p.append("")
-
-    # --- RUBRIQUES : décisions, actions, questions ouvertes (après l'interprétation,
-    #     avant les sections) ; une phrase placée ici quitte sa section. ---
-    lignes_rubriques, rendered = _repartir_en_rubriques(rendered, byid)
-    for kind, titre_fr, titre_en in RUBRIQUES:
-        lignes = [(_stages._secondes(r["start"]) or 0,
-                   f"- {_avec_porteur(r['text'], r['owner'], fr)} {_src(r['support'])}".rstrip())
-                  for r in lignes_rubriques if r["kind"] == kind]
-        if not lignes:
-            continue  # rubrique vide : omise
-        p += [f"## {titre_fr if fr else titre_en}", ""]
-        p += [ligne for _t, ligne in sorted(lignes, key=lambda x: x[0])]
-        p.append("")
-
-    # --- MAIN : sections thématiques (ordre de la structure si dispo) ---
-    order = [s.get("label") for s in (struct.get("sections") or []) if s.get("label")]
-    secs = sorted(rendered["sections"],
-                  key=lambda s: order.index(s["label"]) if s["label"] in order else 99)
-    for sec in secs:
-        if not sec["sentences"]:
-            continue
-        p += [f"## {sec['label']}", ""]
-        para = " ".join(f"{s['text']} {_src(s['support'])}".rstrip() for s in sec["sentences"])
-        p += [para, ""]
-
-    # --- SECONDARY : « Autres points » (verbatim, cliquable) ---
-    secondary = rendered.get("secondary") or []
-    if secondary:
-        p += [("## Autres points" if fr else "## Other points"), ""]
-        for r in secondary:
-            p.append(f"- {r['text']} [source {r['start']}]")
-        p.append("")
-
-    # --- CLOSING : « Clôture / autres séquences » (verbatim, cliquable) ---
-    closing = rendered.get("closing") or []
-    if closing:
-        p += [("## Clôture / autres séquences" if fr else "## Closing / other segments"), ""]
-        for r in closing:
-            p.append(f"- {r['text']} [source {r['start']}]")
-        p.append("")
-
-    # --- Marqueur EVIDENCE : rend l'éditorial cliquable ET liste les sources ---
-    cited = sorted(
-        {g for sec in secs for s in sec["sentences"] for g in s["support"]}
-        | {g for t in tensions for g in (t.get("support") or [])}
-        | set((thesis.get("support") or []))
-        | {r["gid"] for r in secondary} | {r["gid"] for r in closing}
-        | {g for r in lignes_rubriques for g in r["support"] if g in byid},
-        key=lambda g: int(g[1:]))
-    p += ["", report_citations.EVIDENCE_MARKER, ""]
-    p += [("### Unités citées" if fr else "### Cited units"), ""]
-    for g in cited:
-        u = byid[g]
-        p.append(f"- [source {u['start']}] {u['kind']} — {u['text']}")
-    p.append("")
-
-    # --- Marqueur NOTICES : transparence (aucune perte silencieuse) ---
-    noise = rendered.get("noise") or []
-    b4rej = diag["stages"].get("stage5_structure", {}).get("b4_rejected", [])
-    rej = diag["stages"]["stage6_render"]["rejected_sentences"]
-    p += [report_citations.GENERATED_NOTICE_MARKER, ""]
-    notes: list[str] = []
-    if failed:
-        notes.append(f"- {len(failed)} tranche(s) d'extraction en échec : {failed}"
-                     if fr else f"- {len(failed)} extraction chunk(s) failed: {failed}")
-    if noise:
-        spans = ", ".join(r["start"] for r in noise)
-        notes.append(f"- {len(noise)} passage(s) de bruit dialogique laissés hors du corps "
-                     f"(tracés) : {spans}" if fr else
-                     f"- {len(noise)} dialogic-noise passage(s) kept out of the body "
-                     f"(still traced): {spans}")
-    sans_chiffre = diag["stages"].get("stage2_validate", {}).get("rejected_unsupported_numbers", 0)
-    if sans_chiffre:
-        notes.append(f"- {sans_chiffre} unité(s) écartée(s) : un chiffre absent de la parole "
-                     f"à 30 s de leur horodatage." if fr else
-                     f"- {sans_chiffre} unit(s) dropped: a figure absent from the speech within "
-                     f"30 s of their timestamp.")
-    if b4rej:
-        notes.append(f"- {len(b4rej)} synthèse(s) d'interprétation rejetée(s) par le garde "
-                     f"de contenance." if fr else
-                     f"- {len(b4rej)} interpretation synthese(s) rejected by the containment guard.")
-    if rej:
-        notes.append(f"- {len(rej)} phrase(s) rejetée(s) par le garde déterministe."
-                     if fr else f"- {len(rej)} sentence(s) rejected by the deterministic guard.")
-    doublons = diag["stages"].get("stage2_validate", {}).get("fact_duplicates_removed", 0)
-    if doublons:
-        notes.append(f"- {doublons} unité(s) de type fait retirée(s) : même énoncé qu'une décision, "
-                     f"une action ou une question ouverte à {_stages.DOUBLON_FAIT_S} s près." if fr else
-                     f"- {doublons} fact unit(s) removed: same statement as a decision, action or "
-                     f"open question within {_stages.DOUBLON_FAIT_S} s.")
-    if non_rendues:
-        notes.append(f"- {len(non_rendues)} unité(s) du corps non rendue(s), listées ci-dessous."
-                     if fr else f"- {len(non_rendues)} body unit(s) not rendered, listed below.")
-    if notes:
-        p += [("## Transparence" if fr else "## Transparency"), ""] + notes
-    if non_rendues:
-        p += ["", ("## Unités non rendues" if fr else "## Units not rendered"), ""]
-        p += [f"- {byid[g]['start']} · {byid[g]['kind']}" for g in non_rendues]
-
-    return writer_md._yaml_frontmatter(fm) + "\n\n" + "\n".join(p).strip() + "\n"
+    if (modele_reel := resultat.mesure.get("modele_reel")) and modele_reel != resultat.etiquette:
+        front["models_served"] = [modele_reel]
+    _, _, corps = resultat.markdown.partition("\n\n")
+    entete = f"# Compte rendu — {titre}" if francais else f"# Report — {titre}"
+    if francais:
+        lieu = "local" if local else "en ligne"
+        mention = f"Rédigé par un modèle d'IA {lieu}, il peut se tromper : vérifiez les citations."
+    else:
+        lieu = "local" if local else "online"
+        article = "a" if local else "an"
+        mention = f"Written by {article} {lieu} AI model. It can make mistakes. Check the citations."
+    avis = [report_citations.GENERATED_NOTICE_MARKER]
+    douteuses = sum(v["verdict"] in A_VERIFIER for v in resultat.verifs)
+    if douteuses:
+        avis.append(f"- Citations à vérifier : {douteuses}." if francais else f"- Citations to check: {douteuses}.")
+    return writer_md._yaml_frontmatter(front) + "\n\n" + "\n\n".join((entete, mention, corps.strip(), *avis)) + "\n"

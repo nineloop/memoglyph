@@ -44,14 +44,23 @@ AUTORISES = {
     "core/llm_client_openai.py": "client OpenAI partagé par les moteurs openai, mlx et compatible",
     "core/llm_compatible.py": "moteur « Serveur compatible OpenAI » : l'hôte de COMPATIBLE_BASE_URL",
     "core/llm_mistral.py": "moteur Mistral (Chat API)",
-    "core/llm_mlx.py": "mlx_lm.server local : sonde de port (socket) et client OpenAI vers lui",
+    "core/llm_inkling.py": "try_to_load_from_cache : le modèle du compte rendu local est-il sur le disque ; "
+                           "sinon refus typé, jamais de téléchargement",
+    "core/llm_mlx.py": "mlx_lm.server local : sonde de port (socket), client OpenAI vers lui ; try_to_load_from_cache : "
+                       "le modèle servi est-il complet dans le cache local (alors HF_HUB_OFFLINE=1 pour le serveur)",
     "core/llm_nomme.py": "fournisseurs en ligne nommés (OpenRouter, Groq) : client OpenAI vers l'adresse FIXE du profil",
     "core/llm_openai.py": "moteur OpenAI (Responses API)",
+    "core/compte_rendu/chaine.py": "type du client HTTP injecté pour produire un compte rendu",
+    "core/compte_rendu/fournisseurs.py": "transport du compte rendu : serveur local ou fournisseur choisi",
     "core/stt_mistral.py": "transcription Voxtral, chez Mistral",
     # Modèles : lecture du cache local de Hugging Face, jamais un envoi.
+    "core/stt_cohere.py": "lire le cache et télécharger les poids publics Cohere à la révision épinglée, "
+                          "au premier usage et sans jeton ni envoi d'audio",
     "core/ecl.py": "try_to_load_from_cache : le modèle des faits est-il déjà dans le cache local",
     "core/pipeline.py": "try_to_load_from_cache : téléchargement ou simple chargement du modèle de CR",
-    "core/stt_whisper.py": "try_to_load_from_cache : annoncer le téléchargement de Whisper au premier usage",
+    "core/diarization.py": "snapshot_download(local_files_only=True) : le dossier du modèle dans le cache local, jamais un envoi",
+    "core/stt_whisper.py": "try_to_load_from_cache : annoncer le téléchargement de Whisper au premier usage ; "
+                           "snapshot_download(local_files_only=True) : le dossier du modèle dans le cache local",
     # Outils.
     "tools/sauvegarder.py": "socket : connect_ex sur 127.0.0.1, refuser de tourner si Memoglyph tourne",
     "tools/corpus_demo.py": "urllib.request : télécharger à la demande le corpus public AMI de démonstration",
@@ -140,6 +149,41 @@ def test_seuls_les_modules_de_la_liste_fermee_importent_un_client_reseau():
         "Client réseau hors de la liste fermée (README, « No telemetry ») : "
         f"{hors_liste}. Un nouvel accès réseau entre dans AUTORISES avec sa raison, "
         "ou ne se fait pas.")
+
+
+# `snapshot_download` sans `local_files_only=True` télécharge : il joindrait le Hub. Les modules qui ne sont dans la liste
+# que pour LIRE le cache ne doivent jamais l'appeler autrement, sinon leur entrée deviendrait un passage vers le réseau.
+LECTURE_DU_CACHE_SEULE = ("core/diarization.py", "core/stt_whisper.py")
+
+
+def appels_snapshot_sans_local(source: str) -> list[int]:
+    """Lignes où `snapshot_download(...)` est appelé sans `local_files_only=True` (lu par `ast`)."""
+    fautes = []
+    for noeud in ast.walk(ast.parse(source)):
+        if isinstance(noeud, ast.Call):
+            nom = noeud.func.attr if isinstance(noeud.func, ast.Attribute) else getattr(noeud.func, "id", None)
+            if nom == "snapshot_download" and not any(
+                    k.arg == "local_files_only" and isinstance(k.value, ast.Constant) and k.value.value is True
+                    for k in noeud.keywords):
+                fautes.append(noeud.lineno)
+    return fautes
+
+
+@pytest.mark.parametrize("source,fautes", [
+    ("from huggingface_hub import snapshot_download\nsnapshot_download('m', local_files_only=True)\n", []),
+    ("from huggingface_hub import snapshot_download\nsnapshot_download('m')\n", [2]),
+    ("import huggingface_hub as h\nh.snapshot_download('m', local_files_only=False)\n", [2]),
+])
+def test_le_detecteur_de_snapshot_sans_cache_voit_les_fautes(source, fautes):
+    assert appels_snapshot_sans_local(source) == fautes
+
+
+def test_les_modules_de_lecture_du_cache_n_appellent_snapshot_download_qu_en_local():
+    for module in LECTURE_DU_CACHE_SEULE:
+        source = (RACINE / module).read_text(encoding="utf-8")
+        assert "snapshot_download" in source, f"{module} : ancre, il appelle bien snapshot_download"
+        assert appels_snapshot_sans_local(source) == [], (
+            f"{module} appelle snapshot_download sans local_files_only=True : ce serait un téléchargement.")
 
 
 def test_chaque_entree_de_la_liste_importe_encore_un_client():

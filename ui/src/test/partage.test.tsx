@@ -1,3 +1,6 @@
+// Le parcours de partage rejoint l’écran par son nouveau libellé Transcrire.
+// L’assertion sur le partage et le parcours de navigation sont conservés.
+import { translate } from '../lib/i18n'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -59,20 +62,26 @@ beforeEach(() => {
   vi.mocked(getPartages).mockResolvedValue({ donnes: [], recus: [] })
 })
 
-/** Le panneau des projets de la Bibliothèque, une fois les projets (et les partages reçus) chargés. */
-async function panneau(attendu: RegExp | string = /Clients/) {
-  const nav = await screen.findByRole('navigation', { name: 'Projets de la bibliothèque' })
+/** Ouvre le menu Projets et attend l’arrivée du lien demandé. */
+async function menuProjets(attendu: RegExp | string = /Clients/, user = userEvent.setup()) {
+  const bouton = await waitFor(() => {
+    const element = document.querySelector<HTMLButtonElement>('.library-filtres-projet [aria-haspopup="dialog"]')
+    if (!element) throw new Error('Le bouton Projets n’est pas encore affiché')
+    return element
+  })
+  if (bouton.getAttribute('aria-expanded') === 'false') await user.click(bouton)
+  const nav = await screen.findByRole('navigation', { name: 'Projets des réunions' })
   await within(nav).findByRole('link', { name: attendu })
   return nav
 }
 
-/** Consulter un projet comme l'utilisateur : par un lien du panneau. */
+/** Consulter un projet comme l'utilisateur : par un lien du menu. */
 async function consulter(user: ReturnType<typeof userEvent.setup>, nom: RegExp | string) {
-  const nav = await panneau(nom)
+  const nav = await menuProjets(nom, user)
   await user.click(within(nav).getByRole('link', { name: nom }))
 }
 
-function dock() {
+function navigation() {
   return screen.getByRole('navigation', { name: /principale|main/i })
 }
 
@@ -91,7 +100,7 @@ it('le propriétaire partage son projet, voit avec qui, et retire', async () => 
   await consulter(user, /Clients/)
   await user.click(await screen.findByRole('button', { name: 'Partager' }))
 
-  const dialogue = await screen.findByRole('dialog', { name: 'Partager le projet « Clients »' })
+  const dialogue = await screen.findByRole('dialog', { name: translate('fr', 'share.title.projet', { nom: 'Clients' }) })
   expect(await within(dialogue).findByText('carole')).toBeInTheDocument()
   await user.type(within(dialogue).getByLabelText('Identifiant du compte'), '  bruno ')
   await user.click(within(dialogue).getByRole('button', { name: 'Partager' }))
@@ -123,7 +132,7 @@ it('Partager n’apparaît que dans la Bibliothèque, jamais pour « Non classé
   expect(await screen.findByRole('combobox', { name: 'Ranger dans' })).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Partager' })).not.toBeInTheDocument()
   // Bibliothèque : le projet du compte se partage, même vide ; sa réception, non.
-  await user.click(within(dock()).getByRole('button', { name: /Bibliothèque/ }))
+  await user.click(within(navigation()).getByRole('button', { name: /Réunions/ }))
   await consulter(user, /Clients/)
   expect(await screen.findByRole('button', { name: 'Partager' })).toBeInTheDocument()
   await consulter(user, /Vide/)
@@ -138,7 +147,7 @@ it('un refus du serveur à code s’affiche par sa phrase du catalogue', async (
   vi.mocked(creerPartage).mockRejectedValue(new ErreurAvecCode('share.ultra.blocked', refus))
   render(<LangProvider><PartageDialog type="reunion" cible="M-1" nom="Comité" onClose={vi.fn()} /></LangProvider>)
 
-  const dialogue = await screen.findByRole('dialog', { name: 'Partager la réunion « Comité »' })
+  const dialogue = await screen.findByRole('dialog', { name: translate('fr', 'share.title.reunion', { nom: 'Comité' }) })
   expect(await within(dialogue).findByText('Partagé avec personne pour l’instant.')).toBeInTheDocument()
   await user.type(within(dialogue).getByLabelText('Identifiant du compte'), 'bruno')
   await user.click(within(dialogue).getByRole('button', { name: 'Partager' }))
@@ -146,22 +155,23 @@ it('un refus du serveur à code s’affiche par sa phrase du catalogue', async (
   expect(await within(dialogue).findByRole('alert')).toHaveTextContent(refus)
 })
 
-// ---------- (2) « Partagés avec moi » dans le panneau ----------
+// ---------- (2) « Partagés avec moi » dans le menu ----------
 
-it('le panneau propose ce qui est partagé, avec le nom de qui le partage', async () => {
+it('le menu propose ce qui est partagé, avec le nom de qui le partage', async () => {
   const user = userEvent.setup()
   vi.mocked(getPartages).mockResolvedValue({ donnes: [], recus })
   history.replaceState(null, '', '/?vue=library')
   render(<App />)
 
-  const nav = await panneau(/Atelier/)
+  const nav = await menuProjets(/Atelier/, user)
   expect(within(nav).getByRole('heading', { name: 'Partagés avec moi' })).toBeInTheDocument()
   expect(within(nav).getByRole('link', { name: /Atelier.*bruno/ })).toBeInTheDocument()
   // Les réunions reçues une à une se retrouvent dans « tout ce qui est partagé avec moi ».
   await user.click(within(nav).getByRole('link', { name: 'Tout ce qui est partagé avec moi' }))
   await waitFor(() => expect(getMeetings).toHaveBeenCalledWith(
     expect.objectContaining({ viewScope: 'shared' })))
-  expect(within(nav).getByRole('link', { name: 'Tout ce qui est partagé avec moi' }))
+  const menuApresChoix = await menuProjets('Tout ce qui est partagé avec moi', user)
+  expect(within(menuApresChoix).getByRole('link', { name: 'Tout ce qui est partagé avec moi' }))
     .toHaveAttribute('aria-current', 'page')
   expect(screen.getAllByText(/lecture seule/i).length).toBeGreaterThan(0)
 })
@@ -176,18 +186,20 @@ it('en lecture seule, les vues du propriétaire quittent la navigation', async (
   history.replaceState(null, '', '/?vue=library')
   await consulter(user, /Atelier/)
 
-  // Un compte invité (lecture seule) ne voit que Voix sous « Plus » : aucune vue du propriétaire, ni au dock ni dans la feuille.
-  await user.click(within(dock()).getByRole('button', { name: 'Plus' }))
-  const feuille = within(screen.getByRole('group', { name: /plus d.écrans/i }))
-  expect(feuille.getAllByRole('button').map((b) => b.textContent)).toEqual(['Voix'])
-  for (const vue of ['Corbeille', 'Doublons', 'Usage', 'Maintenance']) {
-    expect(within(dock()).queryByRole('button', { name: new RegExp(vue) })).not.toBeInTheDocument()
+  // En lecture seule, Voix reste la seule destination secondaire dans le menu Réglages.
+  await user.click(screen.getByRole('button', { name: 'Réglages' }))
+  const feuille = within(screen.getByRole('group', { name: 'Réglages' }))
+  expect(feuille.getByRole('button', { name: 'Voix' })).toBeInTheDocument()
+  expect(feuille.getByRole('button', { name: 'Services' })).toBeInTheDocument()
+  for (const vue of ['Corbeille', 'Doublons', 'Usage', 'Entretien']) {
+    expect(feuille.queryByRole('button', { name: new RegExp(vue) })).not.toBeInTheDocument()
+    expect(within(navigation()).queryByRole('button', { name: new RegExp(vue) })).not.toBeInTheDocument()
   }
   await user.keyboard('{Escape}')
-  expect(within(dock()).getByRole('button', { name: /Bibliothèque/ })).toBeInTheDocument()
+  expect(within(navigation()).getByRole('button', { name: /Réunions/ })).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Partager' })).not.toBeInTheDocument()
   // La transcription écrit toujours dans un projet du compte.
-  await user.click(within(dock()).getByRole('button', { name: /Transcrire/ }))
+  await user.click(within(navigation()).getByRole('button', { name: 'Transcrire' }))
   const champ = await waitFor(() => {
     const trouve = document.querySelector<HTMLInputElement>('input[type="file"]')
     expect(trouve).not.toBeNull()
@@ -279,18 +291,18 @@ it('l’assistant interroge ce qui est partagé', async () => {
 
 // ---------- (4) Rien ne change pour qui n'a rien reçu ----------
 
-it('sans partage reçu, le panneau et la navigation restent ceux d’avant', async () => {
+it('sans partage reçu, le menu et la navigation donnent accès aux projets du compte', async () => {
   history.replaceState(null, '', '/?vue=library')
   render(<App />)
 
-  const nav = await panneau()
+  const nav = await menuProjets()
   await waitFor(() => expect(getPartages).toHaveBeenCalled())
   expect(within(nav).queryByRole('heading', { name: 'Partagés avec moi' })).not.toBeInTheDocument()
   expect(within(nav).getByRole('link', { name: /Tous mes projets/ })).toBeInTheDocument()
-  // Sans partage reçu, le compte garde ses vues (Voix, Usage, Maintenance avec Doublons et Corbeille) : sous « Plus » désormais.
-  await userEvent.click(within(dock()).getByRole('button', { name: 'Plus' }))
-  const feuille = within(screen.getByRole('group', { name: /plus d.écrans/i }))
-  for (const vue of ['Voix', 'Usage', 'Maintenance']) {
+  // Sans partage reçu, le compte garde ses vues (Voix, Usage, Maintenance avec Doublons et Corbeille) dans le menu de l’avatar.
+  await userEvent.click(screen.getByRole('button', { name: 'Réglages' }))
+  const feuille = within(screen.getByRole('group', { name: 'Réglages' }))
+  for (const vue of ['Voix', 'Usage', 'Entretien']) {
     expect(feuille.getByRole('button', { name: new RegExp(`^${vue}`) })).toBeInTheDocument()
   }
   expect(screen.queryByText('Lecture seule')).not.toBeInTheDocument()
@@ -299,7 +311,7 @@ it('sans partage reçu, le panneau et la navigation restent ceux d’avant', asy
 // ---------- (4) Échap et nom accessible du dialogue ----------
 
 it.each([
-  ['fr', 'Partager la réunion « Comité »'],
+  ['fr', translate('fr', 'share.title.reunion', { nom: 'Comité' })],
   ['en', 'Share meeting “Comité”'],
 ] as const)('Échap ferme le dialogue quel que soit le focus (%s)', async (lang, titre) => {
   const fermer = vi.fn()
@@ -318,7 +330,7 @@ it.each([
 })
 
 it.each([
-  ['fr', 'Partager la réunion « Comité »', 'Identifiant du compte'],
+  ['fr', translate('fr', 'share.title.reunion', { nom: 'Comité' }), 'Identifiant du compte'],
   ['en', 'Share meeting “Comité”', 'Account username'],
 ] as const)('le champ de l’invité porte un nom accessible explicite (%s)', async (lang, titre, nom) => {
   render(
@@ -343,7 +355,7 @@ it('un compte sans document propre et avec un projet partagé s’ouvre sur « P
 
   // Ni Transcrire, ni le « Non classé » vide : la Bibliothèque, sur ce qui est partagé avec le compte.
   await waitFor(() => expect(getMeetings).toHaveBeenCalledWith(expect.objectContaining({ viewScope: 'shared' })))
-  expect(within(dock()).getByRole('button', { name: /Bibliothèque/ })).toHaveAttribute('aria-current', 'page')
+  expect(within(navigation()).getByRole('button', { name: /Réunions/ })).toHaveAttribute('aria-current', 'page')
   expect(screen.getAllByText(/lecture seule/i).length).toBeGreaterThan(0)
 })
 

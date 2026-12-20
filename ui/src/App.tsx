@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import './App.css'
 import type { AppConfig, Partage, Project } from './api'
-import { PORTEE_PARTAGES, PORTEE_TOUS, createProject, getConfig, getPartages, getProjects, getTrash } from './api'
+import { PORTEE_PARTAGES, PORTEE_TOUS, createProject, getConfig, getPartages, getProjects, getTrash, setProjectGenre } from './api'
 import { PartageContext } from './lib/partage'
 import { LIBELLES } from './lib/fournisseurs'
-import { destinationParDefaut, ecrireDestination, ecrirePanneauReplie, lireDestination, lirePanneauReplie } from './lib/navigationEtat'
+import { destinationParDefaut, ecrireDestination, lireDestination } from './lib/navigationEtat'
 import { PartageDialog } from './components/PartageDialog'
+import { ChoixTypeReunion } from './components/ChoixTypeReunion'
+import { TYPE_REUNION_DEFAUT, type TypeReunion } from './lib/typesReunion'
 import { ecrireUrl, lireUrl } from './lib/urlState'
 import type { EtatUrl, OngletReunion } from './lib/urlState'
 import { lireVueMemorisee, memoriserVue, vueDeDepart } from './lib/vuePreferee'
@@ -18,20 +20,17 @@ import { MaintenancePanel } from './components/MaintenancePanel'
 import { VoicesPanel } from './components/VoicesPanel'
 import { UsagePanel } from './components/UsagePanel'
 import { Icon } from './components/Icon'
-import type { IconName } from './components/Icon'
 import { LangProvider } from './components/LangProvider'
 import { AuthGate, useSession } from './components/AuthGate'
 import { BarreHaute } from './components/BarreHaute'
-import { ProjetsPanel, ProjetsTiroir } from './components/ProjetsPanel'
-import { BoutonPlus } from './components/MobileNav'
 import { IndicateurTraitements } from './components/IndicateurTraitements'
 import { PanneauTraitements } from './components/PanneauTraitements'
 import { useTraitements } from './lib/useTraitements'
 import { TraitementsContext } from './lib/traitementsContext'
+import { aReprendre } from './lib/traitements'
 import { libelleProjet } from './lib/libelleProjet'
 import { useLang } from './lib/langContext'
 import { phraseDErreur } from './lib/erreurs'
-import type { MessageKey } from './lib/messages'
 import { ThemeProvider } from './design/theme'
 import { AudioProvider } from './audio/AudioProvider'
 import { ConfirmationProvider } from './design/Confirmation'
@@ -49,29 +48,6 @@ function porteeParDefaut(config: AppConfig): string {
 type Tab =
   | 'transcribe' | 'library' | 'search' | 'ask' | 'voices'
   | 'usage' | 'dedup' | 'trash' | 'maintenance'
-
-/**
- * Le dock garde QUATRE entrées (les usages quotidiens) et « Plus », au bureau comme sur mobile.
- * Sous « Plus » : Voix, Usage et Maintenance. Doublons et Corbeille n'ont plus d'entrée à eux : ce sont des onglets de la Maintenance
- * (un seul chemin), qu'un membre voit avec ses deux onglets seulement. Les adresses `?vue=dedup` et `?vue=trash` restent valides.
- * Ce qu'un compte peut atteindre ne change pas : seul l'endroit où on le cherche change.
- */
-const NAV_ITEMS: {
-  id: Tab
-  key: MessageKey
-  icon: IconName
-}[] = [
-  { id: 'transcribe', key: 'app.nav.transcribe', icon: 'upload' },
-  { id: 'library', key: 'app.nav.library', icon: 'folder' },
-  { id: 'search', key: 'app.nav.search', icon: 'search' },
-  { id: 'ask', key: 'app.nav.ask', icon: 'sparkles' },
-  { id: 'voices', key: 'app.nav.voices', icon: 'volume' },
-  { id: 'usage', key: 'app.nav.usage', icon: 'monitor' },
-  { id: 'maintenance', key: 'app.nav.maintenance', icon: 'settings' },
-]
-
-/** Les quatre entrées du dock ; Voix, Usage et Maintenance s'ouvrent sous « Plus ». */
-const VUES_DU_DOCK: ReadonlySet<Tab> = new Set<Tab>(['transcribe', 'library', 'search', 'ask'])
 
 /** Vues réservées au propriétaire : absentes de la lecture seule. */
 const VUES_DU_PROPRIETAIRE: ReadonlySet<Tab> = new Set<Tab>(['usage', 'dedup', 'trash', 'maintenance'])
@@ -144,15 +120,21 @@ function AppShell() {
     setVueEnAttente(false)
   }, [])
   const [reloadKey, setReloadKey] = useState(0)
-  // `null` = configuration pas encore reçue ; `all` est la seule portée
-  // transversale. Toute autre valeur est un ULID de manifeste projet.
-  const [viewScope, setViewScope] = useState<string | null>(null)
+  // Sans choix explicite, seule la liste ouvre tous les projets. Les autres vues
+  // conservent le projet par défaut du compte jusqu’au choix d’une portée.
+  const [projetChoisi, setProjetChoisi] = useState<string | null>(
+    () => etatInitial.projetImplicite ? null : etatInitial.projet ?? null,
+  )
+  const porteeOutils = config ? projetChoisi ?? porteeParDefaut(config) : null
+  const viewScope = config && tab === 'library' ? projetChoisi ?? PORTEE_TOUS : porteeOutils
   const [projects, setProjects] = useState<Project[]>([])
-  // Trois responsabilités que `viewScope` mélangeait : ce qu'on CONSULTE (`viewScope`),
-  // où se range la prochaine transcription (`destinationChoisie`) et l'état du panneau. Changer
-  // l'un ne modifie jamais l'autre : la destination ne dépend plus du projet consulté.
-  const [panneauReplie, setPanneauReplie] = useState(() => lirePanneauReplie(moi ?? ''))
-  const [tiroirOuvert, setTiroirOuvert] = useState(false)
+  const boutonProjet = useRef<HTMLButtonElement>(null)
+  const retrouverBoutonProjet = useRef(false)
+  useLayoutEffect(() => {
+    if (!retrouverBoutonProjet.current) return
+    retrouverBoutonProjet.current = false
+    boutonProjet.current?.focus({ preventScroll: true })
+  }, [viewScope])
   const [destinationMemorisee] = useState(() => lireDestination(moi ?? ''))
   const [destinationChoisie, setDestinationChoisie] = useState<string | null>(destinationMemorisee)
   // Les traitements du compte, relevés à leur rythme (3 s actif, 15 s au repos, suspendus onglet masqué).
@@ -173,22 +155,7 @@ function AppShell() {
   const [ongletReunion, setOngletReunion] = useState<OngletReunion | null>(
     etatInitial.onglet ?? null)
 
-  useEffect(() => {
-    getConfig().then((value) => {
-      setConfig(value)
-      // Le projet de l'URL prime sur le défaut (trou nº1).
-      //
-      // `etatInitial.projet` était LU au montage et consommé nulle part. Un
-      // lien partagé `?projet=X&reunion=Y` bornait donc la liste au projet par
-      // défaut, où la réunion demandée n'est pas : le destinataire voyait un
-      // écran vide sans rien pour comprendre pourquoi.
-      //
-      // La portée reste nulle JUSQU'ICI. `null` signale « configuration pas
-      // encore reçue » et l'écriture d'URL en dépend — la remplir dès le
-      // premier rendu court-circuiterait ce signal.
-      setViewScope((current) => current ?? etatInitial.projet ?? porteeParDefaut(value))
-    }).catch(() => setError(true))
-  }, [etatInitial.projet])
+  useEffect(() => { getConfig().then(setConfig).catch(() => setError(true)) }, [])
 
   // « Liste reçue », et non « liste non vide » : un corpus VIDE est justement
   // l'un des deux cas que la vue d'ouverture doit distinguer, et une panne du
@@ -259,18 +226,18 @@ function AppShell() {
   // d'historique au lieu d'en empiler une que l'utilisateur n'a pas demandée.
   useEffect(() => {
     const projetUrl = etatInitial.projet
-    if (!config || !projetUrl || projetUrl === 'all' || !projects.length) return
+    if (!config || !projetUrl || etatInitial.projetImplicite || projetUrl === 'all' || !projects.length) return
     if (projects.some((candidate) => candidate.id === projetUrl)) return
     // Un lien vers ce qui est partagé avec le compte n'est pas périmé.
     if (!recusCharges) return
     if (projetUrl === PORTEE_PARTAGES || recus.some((p) => p.cible === projetUrl)) return
-    setViewScope((current) => {
+    setProjetChoisi((current) => {
       if (current !== projetUrl) return current
       setAvisPortee(t('app.scope.urlProjectMissing', { projet: projetUrl }))
       remplacerProchaineEcriture.current = true
       return 'all'
     })
-  }, [config, projects, etatInitial.projet, t, recus, recusCharges])
+  }, [config, projects, etatInitial.projet, etatInitial.projetImplicite, t, recus, recusCharges])
 
   /**
    * La création de projet, sortie des boîtes système.
@@ -281,19 +248,20 @@ function AppShell() {
    * SOUS le champ, qui a gardé sa valeur.
    */
   const [nouveauProjet, setNouveauProjet] = useState<
-    { nom: string; erreur: string; enCours: boolean } | null>(null)
+    { nom: string; genre: TypeReunion; erreur: string; enCours: boolean } | null>(null)
 
   /**
-   * Consulter un projet : le panneau, le fil d'Ariane et la galerie passent tous par ici.
+   * Le menu et le fil d’Ariane partagent le choix de la portée consultée.
    *
    * L'avis décrit une portée qu'on vient de quitter ; le laisser afficherait un avertissement
    * périmé au-dessus d'un écran redevenu correct. Un choix explicite met aussi fin à l'attente de
    * la vue d'ouverture, sans quoi la liste de projets arrivant après le clic renverrait ailleurs.
    */
   function consulter(cible: string) {
+    retrouverBoutonProjet.current = cible !== viewScope && document.activeElement === boutonProjet.current
     setAvisPortee('')
     finirAttenteVue()
-    setViewScope(cible)
+    setProjetChoisi(cible)
   }
 
   /** « Changer dans la Bibliothèque » : on y consulte un autre projet, ici on ne fait que le lire. */
@@ -319,12 +287,7 @@ function AppShell() {
   }
 
   function ouvrirNouveauProjet() {
-    setNouveauProjet({ nom: '', erreur: '', enCours: false })
-  }
-
-  function basculerPanneau(replie: boolean) {
-    setPanneauReplie(replie)
-    ecrirePanneauReplie(moi ?? '', replie)
+    setNouveauProjet({ nom: '', genre: TYPE_REUNION_DEFAUT, erreur: '', enCours: false })
   }
 
   function choisirDestination(id: string) {
@@ -348,15 +311,16 @@ function AppShell() {
   async function creerProjet(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const nom = nouveauProjet?.nom.trim()
-    if (!nom || nouveauProjet?.enCours) return
+    if (!nouveauProjet || !nom || nouveauProjet.enCours) return
     setNouveauProjet((etat) => etat && { ...etat, erreur: '', enCours: true })
     try {
       // On adopte le nom NORMALISÉ par l'API : sinon le filtre courant garderait
       // la saisie brute et le transcript semblerait avoir disparu.
-      const created = await createProject(nom)
+      const created = await (nouveauProjet.genre === TYPE_REUNION_DEFAUT
+        ? createProject(nom) : createProject(nom, nouveauProjet.genre))
       loadProjects()
       if (!created.id) throw new Error(t('app.project.noId'))
-      setViewScope(created.id)
+      setProjetChoisi(created.id)
       setNouveauProjet(null)
     } catch (e) {
       // La modale RESTE ouverte, saisie intacte : c'est le seul endroit d'où
@@ -371,17 +335,6 @@ function AppShell() {
 
   const bump = () => setReloadKey((k) => k + 1)
 
-  // Le dock défile horizontalement sur mobile (8 destinations) : l'espace
-  // courant peut être hors écran. On l'amène en vue à chaque changement de vue,
-  // pour qu'aucune destination ne devienne invisible faute d'être atteinte.
-  // Sous « Plus » : un compte en lecture seule ne voit que Voix ; un membre voit aussi Usage et la Maintenance (ses onglets Doublons et Corbeille).
-  const entreesDuDock = NAV_ITEMS.filter((item) => VUES_DU_DOCK.has(item.id))
-  const entreesDePlus = NAV_ITEMS.filter((item) => !VUES_DU_DOCK.has(item.id)
-    && !(lectureSeule && VUES_DU_PROPRIETAIRE.has(item.id)))
-  const dockActifRef = useRef<HTMLButtonElement | null>(null)
-  useEffect(() => {
-    dockActifRef.current?.scrollIntoView?.({ inline: 'center', block: 'nearest' })
-  }, [tab])
   const currentProject = useMemo(
     () => projects.find((candidate) => candidate.id === viewScope),
     [projects, viewScope],
@@ -444,6 +397,12 @@ function AppShell() {
   // pour ses réunions à venir).
   const projetPartageable = Boolean(currentProject?.id && currentProject.kind !== 'inbox'
     && partageCourant.peutPartager(currentProject.id))
+  const typeProjetConsulte = currentProject?.kind === 'regular' ? currentProject.genre : projetRecu?.genre
+
+  async function changerTypeProjet(id: string, type: TypeReunion) {
+    const { genre } = await setProjectGenre(id, type)
+    setProjects((actuels) => actuels.map((projet) => projet.id === id ? { ...projet, genre } : projet))
+  }
   const partagesDuProjet = donnes
     .filter((p) => p.type === 'projet' && p.cible === currentProject?.id).map((p) => p.invite)
   const scopeLabel = isGlobalScope
@@ -462,17 +421,20 @@ function AppShell() {
     let vivant = true
     // La corbeille est au seul propriétaire : en lecture seule, rien à compter.
     if (lectureSeule) { setTrashCount(0); return }
-    getTrash(viewScope ?? '').then(
+    getTrash(porteeOutils ?? '').then(
       (items) => { if (vivant) setTrashCount(items.length) },
       () => { if (vivant) setTrashCount(0) },
     )
     return () => { vivant = false }
-  }, [viewScope, reloadKey, lectureSeule])
+  }, [porteeOutils, reloadKey, lectureSeule])
 
   // L'état courant, sous la forme que l'URL sait porter.
   const etatCourant: EtatUrl = useMemo(() => {
     const etat: EtatUrl = { vue: tab }
-    if (viewScope) etat.projet = viewScope
+    if (viewScope) {
+      etat.projet = viewScope
+      if (!projetChoisi) etat.projetImplicite = true
+    }
     if (tab === 'library' && meetingOuverte) {
       etat.reunion = meetingOuverte
       if (ongletReunion) etat.onglet = ongletReunion
@@ -480,7 +442,7 @@ function AppShell() {
     if (tab === 'search' && searchRequest.query) etat.q = searchRequest.query
     if (traitementsOuvert) etat.traitements = true
     return etat
-  }, [tab, viewScope, meetingOuverte, ongletReunion, searchRequest.query, traitementsOuvert])
+  }, [tab, viewScope, projetChoisi, meetingOuverte, ongletReunion, searchRequest.query, traitementsOuvert])
 
   /**
    * La prochaine écriture d'URL REMPLACE l'entrée courante au lieu d'en empiler
@@ -544,13 +506,13 @@ function AppShell() {
     finirAttenteVue()
     // Un compte sans document propre, avec un projet partagé : la Bibliothèque s'ouvre sur « Partagés avec moi », seule vue utile
     // (ni adresse ni vue mémorisée : c'est ce que dit `attenteVue`).
-    if (scopeCountAll === 0 && projetsPartages.length > 0) {
+    if (!projetChoisi && scopeCountAll === 0 && projetsPartages.length > 0) {
       setTab('library')
-      setViewScope(PORTEE_PARTAGES)
+      setProjetChoisi(PORTEE_PARTAGES)
       return
     }
     setTab(vueDeDepart(etatInitial.vue, vueMemorisee, scopeCountAll === 0))
-  }, [projetsRecus, scopeCountAll, recusCharges, projetsPartages, etatInitial.vue, vueMemorisee, finirAttenteVue])
+  }, [projetsRecus, scopeCountAll, recusCharges, projetsPartages, projetChoisi, etatInitial.vue, vueMemorisee, finirAttenteVue])
 
   /** La reprise ne vaut que pour les vues de travail — `memoriserVue` filtre. */
   useEffect(() => {
@@ -595,7 +557,7 @@ function AppShell() {
       // une entrée SANS vue n'a pu être que tapée à la main, et `transcribe`
       // y vaut mieux qu'un écran qui bougerait après coup.
       setTab(etat.vue ?? 'transcribe')
-      setViewScope(etat.projet ?? null)
+      setProjetChoisi(etat.projetImplicite ? null : etat.projet ?? null)
       setMeetingOuverte(etat.reunion ?? null)
       setOngletReunion(etat.onglet ?? null)
       setTraitementsOuvert(etat.traitements ?? false)
@@ -646,12 +608,12 @@ function AppShell() {
 
   function submitQuickSearch(saisie: string) {
     const query = saisie.trim()
-    if (!query) return
     // La recherche de la barre haute est globale : « toutes les réunions ».
-    setSearchRequest((current) => ({ query, id: current.id + 1, partout: true }))
+    if (query) setSearchRequest((current) => ({ query, id: current.id + 1, partout: true }))
     navigate('search')
   }
 
+  const reprises = aReprendre(traitements).length
   return (
     <div className="app">
       <div className="app-frame">
@@ -666,9 +628,11 @@ function AppShell() {
           llmEtat={llmEtat}
           recherche={quickSearch}
           surChangerRecherche={setQuickSearch}
-          surRecherche={(saisie) => submitQuickSearch(saisie)}
-          surAccueil={() => navigate('transcribe')}
-          masquerRecherche={tab === 'search'}
+          surRecherche={submitQuickSearch}
+          vue={tab}
+          surNaviguer={navigate}
+          lectureSeule={lectureSeule}
+          corbeille={trashCount}
           indicateur={
             <IndicateurTraitements liste={traitements} ouvert={traitementsOuvert}
                                    surBasculer={() => basculerTraitements(!traitementsOuvert)} />
@@ -691,6 +655,13 @@ function AppShell() {
           </div>
         )}
         {!config && !error && <p className="muted center">{t('app.connecting')}</p>}
+        {tab === 'library' && reprises > 0 && (
+          <div className="banner">
+            <button type="button" className="btn traitement-reprise" onClick={() => basculerTraitements(true)}>
+              <Icon name="clock" /> {t('traitements.interrupted.notice', { n: reprises })}
+            </button>
+          </div>
+        )}
         {config && tab === 'transcribe' && (
           <TranscribePanel
             config={config}
@@ -704,48 +675,32 @@ function AppShell() {
             onSuivre={() => basculerTraitements(true)}
             onCompleted={bump}
             onViewMeeting={(documentName, projectId) => {
-              setViewScope(projectId)
+              setProjetChoisi(projectId)
               setMeetingToOpen(documentName)
               navigate('library')
             }}
           />
         )}
         {config && tab === 'library' && (
-          <div className={`bibliotheque-mise ${panneauReplie ? 'replie' : ''}`}>
-            <ProjetsPanel projets={projects} recus={recus} consulte={viewScope ?? porteeParDefaut(config)}
-                          replie={panneauReplie} surBasculer={basculerPanneau}
-                          surConsulter={consulter} surNouveau={ouvrirNouveauProjet} />
-            <div className="bibliotheque-contenu">
-              {/* Sur petit écran le panneau devient un tiroir ouvert par ce bouton. */}
-              <button type="button" className="btn tiroir-bouton" aria-haspopup="dialog"
-                      aria-expanded={tiroirOuvert} onClick={() => setTiroirOuvert(true)}>
-                <Icon name="menu" /> {t('nav.drawer.open')}
-              </button>
-                <LibraryPanel key={viewScope} reloadKey={reloadKey} viewScope={viewScope ?? porteeParDefaut(config)} projects={projects} onChanged={bump}
-                  openDocumentName={meetingToOpen}
-                  onInitialMeetingOpened={() => setMeetingToOpen(null)}
-                  openMeetingId={meetingOuverte}
-                  onMeetingChanged={(id) => {
-                    setMeetingOuverte(id)
-                    // Fermer une réunion referme aussi son onglet : le garder
-                    // produirait une URL avec `onglet` sans `reunion`, que
-                    // `ecrireUrl` omet — l'état interne et l'URL divergeraient.
-                    if (!id) setOngletReunion(null)
-                  }}
-                  meetingTab={ongletReunion}
-                  onMeetingTabChange={(onglet) => setOngletReunion(onglet as OngletReunion)}
-                  onSelectProject={consulter}
-            titre={scopeLabel}
+          <LibraryPanel key={viewScope} reloadKey={reloadKey} viewScope={viewScope ?? PORTEE_TOUS}
+            projects={projects} recus={recus} onChanged={bump}
+            openDocumentName={meetingToOpen}
+            onInitialMeetingOpened={() => setMeetingToOpen(null)}
+            openMeetingId={meetingOuverte}
+            onMeetingChanged={(id) => {
+              setMeetingOuverte(id)
+              if (!id) setOngletReunion(null)
+            }}
+            meetingTab={ongletReunion} onMeetingTabChange={(onglet) => setOngletReunion(onglet as OngletReunion)}
+            onSelectProject={consulter} onNouveauProjet={ouvrirNouveauProjet} boutonProjet={boutonProjet}
+            titre={projetRecu?.nom ?? scopeLabel} proprietaire={projetRecu?.proprietaire}
+            typeProjet={typeProjetConsulte}
+            surChangerType={projetPartageable && currentProject?.id
+              ? (type) => changerTypeProjet(currentProject.id!, type) : undefined}
             partageAvec={projetPartageable ? partagesDuProjet : undefined}
             onPartager={projetPartageable && currentProject?.id ? () => setPartageOuvert({
               type: 'projet', cible: currentProject.id!, nom: currentProject.name }) : undefined}
-                  onVoirDoublons={() => navigate('dedup')} onTranscrire={() => navigate('transcribe')} />
-            </div>
-            <ProjetsTiroir ouvert={tiroirOuvert} surFermer={() => setTiroirOuvert(false)}
-                           projets={projects} recus={recus} consulte={viewScope ?? porteeParDefaut(config)}
-                           surConsulter={consulter}
-                           surNouveau={() => { setTiroirOuvert(false); ouvrirNouveauProjet() }} />
-          </div>
+            onVoirDoublons={() => navigate('dedup')} onTranscrire={() => navigate('transcribe')} />
         )}
         {config && tab === 'search' && (
           <SearchPanel key={`${viewScope}:${searchRequest.id}`} viewScope={viewScope ?? porteeParDefaut(config)}
@@ -829,7 +784,7 @@ function AppShell() {
           {/* Un vrai `<form>` : Entrée valide, et le bouton désactivé sur un nom
               blanc bloque AUSSI la touche Entrée — ce qu'un `<div>` + `onClick`
               n'aurait pas fait. */}
-          <form className="merge-dialog project-dialog" role="dialog" aria-modal="true"
+          <form className="merge-dialog project-dialog project-dialog--type" role="dialog" aria-modal="true"
                 aria-labelledby="nouveau-projet-titre" onSubmit={creerProjet}>
             <div className="merge-dialog-head">
               <div>
@@ -850,6 +805,11 @@ function AppShell() {
                        (etat) => etat && { ...etat, nom: event.target.value })} />
             </label>
 
+            <p className="project-type-label">{t('project.type.title')}</p>
+            <ChoixTypeReunion valeur={nouveauProjet.genre} desactive={nouveauProjet.enCours}
+              surChoisir={(genre) => setNouveauProjet((etat) => etat && { ...etat, genre })} />
+            <p className="small muted">{t('project.type.later')}</p>
+
             {nouveauProjet.erreur && (
               <p className="error" role="alert"><Icon name="error" /> {nouveauProjet.erreur}</p>
             )}
@@ -865,27 +825,6 @@ function AppShell() {
           </form>
         </div>
       )}
-
-      {/* Navigation PRIMAIRE = dock flottant (signature de l'interface),
-          un seul landmark. Les intitulés de groupe restent dans le DOM pour les
-          lecteurs d'écran ; le compteur de corbeille reste discret. */}
-      <nav className="dock" aria-label={t('app.nav.main')}>
-        {entreesDuDock.map((item) => (
-          <button key={item.id} type="button"
-                  ref={tab === item.id ? dockActifRef : undefined}
-                  aria-current={tab === item.id ? 'page' : undefined}
-                  className={`dock-item ${tab === item.id ? 'on' : ''}`}
-                  onClick={() => navigate(item.id)}>
-            <span className="dock-glyph"><Icon name={item.icon} /></span>
-            <span className="dock-label">{t(item.key)}</span>
-          </button>
-        ))}
-        {/* Le nombre d'éléments en corbeille se lit sur « Plus » et sur la Maintenance, où se trouve la Corbeille. */}
-        <BoutonPlus courant={tab === 'dedup' || tab === 'trash' ? 'maintenance' : tab} surChoisir={(id) => navigate(id as Tab)}
-                    entrees={entreesDePlus.map((item) => ({
-                      id: item.id, label: t(item.key), icon: item.icon,
-                      badge: item.id === 'maintenance' ? trashCount : undefined }))} />
-      </nav>
 
       <MiniPlayer />
     </div>

@@ -3,10 +3,7 @@
     python tools/sauvegarder.py sauvegarder --vers ~/Sauvegardes [--racine .] [--forcer]
     python tools/sauvegarder.py restaurer ~/Sauvegardes/memoglyph-AAAA-MM-JJ-HHhMMSS [--racine .] [--forcer]
 
-Périmètre (docs/sauvegarde.md) : `output/` (les Markdown, qui font foi, l'audio archivé,
-les manifestes de projets, les faits de l'ECL) et les trois bases : `index.db` (index et
-registre des voix, qui ne se régénère pas), `auth.db` (comptes, sessions, jetons
-d'appareil, partages), `usage.db` (télémétrie et coûts). Les bases sont copiées par l'API
+Le périmètre est décrit dans docs/sauvegarde.md. Les bases sont copiées par l'API
 de sauvegarde de SQLite, qui rend une image cohérente même avec un journal WAL.
 
 Les deux commandes refusent de tourner pendant que Memoglyph tourne : une sauvegarde
@@ -30,9 +27,11 @@ from pathlib import Path
 from typing import Optional
 
 RACINE_PAR_DEFAUT = Path(__file__).resolve().parents[1]
-BASES = ("index.db", "auth.db", "usage.db")
-DOSSIERS = ("output",)
-PERIMETRE = DOSSIERS + BASES
+BASES = ("index.db", "auth.db", "usage.db", "file.sqlite")
+ENVOIS_ANCIENS = ".cache/uploads"
+RELEVE_ANCIEN = ".memoglyph-traitements.json"
+DOSSIERS = ("output", "traitements", ENVOIS_ANCIENS)
+PERIMETRE = DOSSIERS + BASES + (RELEVE_ANCIEN,)
 MANIFESTE = "MANIFESTE.json"
 FORMAT = 1
 PORTS_PAR_DEFAUT = (8770, 8771)
@@ -126,22 +125,31 @@ def sauvegarder(racine: Path, vers: Path, *, forcer: bool = False,
     """Copie le périmètre de `racine` dans un dossier daté, neuf, sous `vers`."""
     racine, vers = racine.resolve(), vers.expanduser().resolve()
     _verifier_arret(racine, forcer)
-    if _dans(vers, racine / "output"):
-        raise Refus("La sauvegarde ne se range pas dans output/ : elle s'y copierait elle-même.")
-    presents = [nom for nom in PERIMETRE if (racine / nom).exists()]
+    for nom in DOSSIERS:
+        if _dans(vers, racine / nom):
+            raise Refus(f"La sauvegarde ne se range pas dans {nom}/ : elle s'y copierait elle-même.")
+    presents = [nom for nom in DOSSIERS + BASES if (racine / nom).exists()]
+    if (racine / RELEVE_ANCIEN).exists():
+        presents.append(RELEVE_ANCIEN)
+    for nom in (ENVOIS_ANCIENS, RELEVE_ANCIEN):
+        chemin = racine / nom
+        if nom in presents and (chemin.is_symlink() or not _dans(chemin, racine)):
+            raise Refus(f"Impossible de sauvegarder l’ancien élément {nom} : lien symbolique ou chemin externe.")
     if not presents:
         raise Refus(f"Rien à sauvegarder dans {racine} : ni output/ ni base.")
     dossier = vers / f"memoglyph-{_horodatage(maintenant)}"
     try:
-        dossier.mkdir(parents=True, exist_ok=False)   # jamais par-dessus une sauvegarde existante
+        dossier.mkdir(mode=0o700, parents=True, exist_ok=False)   # jamais par-dessus une sauvegarde existante
     except FileExistsError:
         raise Refus(f"{dossier} existe déjà : une sauvegarde ne s'écrit jamais par-dessus une autre.")
     for nom in presents:
         source, cible = racine / nom, dossier / nom
         if nom in BASES:
             _copier_base(source, cible)
-        else:
+        elif nom in DOSSIERS:
             shutil.copytree(source, cible, symlinks=True)
+        else:
+            shutil.copy2(source, cible)
     fichiers = sorted(p for p in dossier.rglob("*") if p.is_file() and not p.is_symlink())
     manifeste = {
         "format": FORMAT,
@@ -181,6 +189,8 @@ def restaurer(sauvegarde: Path, racine: Path, *, forcer: bool = False,
     _verifier_arret(racine, forcer)
     elements = manifeste["elements"]
     occupes = [n for n in PERIMETRE for c in (n, f"{n}-wal", f"{n}-shm") if (racine / c).exists()]
+    if (ENVOIS_ANCIENS in elements or ENVOIS_ANCIENS in occupes) and not _dans(racine / ENVOIS_ANCIENS, racine):
+        raise Refus("Le chemin des anciens envois sortirait de la racine.")
     if occupes and not forcer:
         raise Refus(f"La racine contient déjà {', '.join(sorted(set(occupes)))} : restaurez dans une "
                     "racine vide, ou relancez avec --forcer pour les ranger d'abord à part.")
@@ -190,7 +200,9 @@ def restaurer(sauvegarde: Path, racine: Path, *, forcer: bool = False,
         for nom in PERIMETRE:
             for c in (nom, f"{nom}-wal", f"{nom}-shm"):
                 if (racine / c).exists():
-                    (racine / c).rename(cote / c)
+                    ecart = cote / c
+                    ecart.parent.mkdir(parents=True, exist_ok=True)
+                    (racine / c).rename(ecart)
     for nom in elements:
         source, cible = sauvegarde / nom, racine / nom
         if not _dans(cible, racine):

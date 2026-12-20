@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import subprocess
+import tarfile
 from contextlib import nullcontext
 
 import pytest
@@ -10,6 +13,53 @@ from core import docid, library, provenance, report, writer_md
 
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def depot_de_revision(tmp_path):
+    depot = tmp_path / "depot"
+    depot.mkdir()
+    (depot / "tools").mkdir()
+    for chemin in ("tools/.gitattributes", "tools/source-revision"):
+        (depot / chemin).write_bytes((provenance.config.ROOT / chemin).read_bytes())
+    (depot / "REVISION").symlink_to((provenance.config.ROOT / "REVISION").readlink())
+    subprocess.run(["git", "init", "-q", "--object-format=sha1"], cwd=depot, check=True)
+    subprocess.run(["git", "add", "--", "REVISION", "tools"], cwd=depot, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Essai", "-c", "user.email=essai@example.org",
+         "-c", "commit.gpgsign=false", "commit", "-qm", "Révision de test"],
+        cwd=depot, check=True,
+    )
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=depot, text=True).strip()
+    return depot, revision
+
+
+def test_git_state_conserve_la_revision_et_le_statut_du_depot(depot_de_revision):
+    depot, revision = depot_de_revision
+    assert provenance._git_state(depot) == {"revision": revision, "dirty": False}
+    (depot / "core").mkdir()
+    (depot / "core" / "module.py").touch()
+    assert provenance._git_state(depot) == {"revision": revision, "dirty": True}
+
+
+def test_git_state_lit_la_revision_de_l_archive_sans_depot(depot_de_revision):
+    depot, revision = depot_de_revision
+    copie = depot / "archive"
+    copie.mkdir()
+    contenu = subprocess.check_output(["git", "archive", "--format=tar", "HEAD"], cwd=depot)
+    with tarfile.open(fileobj=io.BytesIO(contenu)) as archive:
+        archive.extractall(copie, filter="data")
+
+    assert (copie / "REVISION").read_text(encoding="ascii").strip() == revision
+    # La copie est imbriquée dans un dépôt : Git ne doit pas lui attribuer l'état du parent.
+    assert provenance._git_state(copie) == {"revision": revision, "dirty": None}
+
+
+@pytest.mark.parametrize("marqueur", [None, "révision invalide\n"], ids=["absent", "mal-formé"])
+def test_git_state_sans_revision_connue_garde_unknown(tmp_path, marqueur):
+    if marqueur is not None:
+        (tmp_path / "REVISION").write_text(marqueur, encoding="utf-8")
+    assert provenance._git_state(tmp_path) == {"revision": "unknown", "dirty": None}
 
 
 def _fixed_build(monkeypatch) -> None:
@@ -512,7 +562,7 @@ def test_le_front_matter_ne_contredit_pas_son_propre_fingerprint(tmp_path, monke
     sortie.mkdir()
     _, contenu = pipeline.run(
         source, engine_name="mistral", llm_provider="mistral", profile_on=True,
-        report_on=False, output_dir=sortie, timestamps=True)
+        output_dir=sortie, timestamps=True)
 
     import yaml
     fm = yaml.safe_load(contenu.split("---")[1])
@@ -659,7 +709,7 @@ def test_un_transcript_profile_par_MLX_annonce_le_modele_MLX(tmp_path, monkeypat
     sortie.mkdir()
     _, contenu = pipeline.run(
         source, engine_name="whisper", llm_provider="mlx", profile_on=True,
-        report_on=False, output_dir=sortie, timestamps=True)
+        output_dir=sortie, timestamps=True)
 
     import yaml
     fm = yaml.safe_load(contenu.split("---")[1])

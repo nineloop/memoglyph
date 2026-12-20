@@ -108,7 +108,7 @@ recherche, RAG, voix, télémétrie) et fera l'objet d'une spécification à par
 prérequis du distant, pas du compagnon : le compagnon n'envoie qu'au projet que son
 jeton autorise.
 
-### 4.4 Décisions prises
+### 4.4 Choix de conception
 
 **Surveiller partout, piloter seulement ce Mac.**
 
@@ -177,11 +177,11 @@ Pour un replay, la question est celle de l'usage privé du contenu.
 
 ### 4.7 Le menu Visio et l'installation
 
-**Le menu « Démarrer en Visio »** (`ChoixVisio.menu`, `CaptureCore/Visio.swift`) se
-calcule à chaque ouverture, depuis les processus qui ont une sortie audio et les
-applications ouvertes :
+Le menu **Enregistrer** regroupe les applications sous **Un appel, avec mon micro** et
+**Une vidéo, sans mon micro**. La liste (`ChoixVisio.menu`, `CaptureCore/Visio.swift`) se
+calcule à chaque ouverture à partir des sorties audio et des applications ouvertes :
 
-1. **les appels en cours** en tête, « Appel en cours : <application> » : le groupe de
+1. **les appels en cours** en tête, « Enregistrer <application> » : le groupe de
    l'application, auxiliaires compris, joue **et** prend le micro, éventuellement par deux
    auxiliaires différents ; sans appel, une ligne le dit (« Aucun appel détecté : lancez
    l'appel, puis rouvrez ce menu ») ;
@@ -189,8 +189,8 @@ applications ouvertes :
    l'application dont l'identifiant est le sien ou son préfixe suivi d'un point, le plus
    long l'emporte ; la ligne vise l'identifiant du parent, qui couvre ses auxiliaires. Le
    processus GPU de WebKit porte le son des pages de Safari ;
-3. **« Autres processus… »** : ce qui joue sans appartenir à une application ouverte ;
-4. **« Tout le son du Mac »** : un tap global, micro compris, qui exclut le compagnon.
+3. **« Autres applications »** : ce qui joue sans appartenir à une application ouverte ;
+4. **« Tout le son »** : un tap global, micro compris, qui exclut le compagnon.
 
 Le compagnon ne se liste jamais lui-même.
 
@@ -217,9 +217,9 @@ est pure (`CaptureCore/Renvoi.swift`), testée sans réseau.
 
 Les phrases du menu sont en français ou en anglais selon la langue du système
 (`CaptureCore/Texte.swift`) : courtes et entières, sans identifiant ni terme technique ; la
-progression vient des codes d'étape du serveur. La liaison se lit par un libellé et une forme,
-pas par la couleur seule. Le jeton d'appareil n'ouvre, pour la liste des traitements, que le
-nombre de traitements en cours et ses propres captures.
+progression vient des codes d'étape du serveur. Le haut du menu donne l’état de la liaison en toutes lettres. Dans la barre des menus, un `!` orange signale une capture à reprendre. Sa ligne dans **Captures** indique ce qu’il reste à faire. Le jeton d’appareil donne accès à ses propres captures et au nombre de traitements du compte.
+
+Avec l’autorisation de macOS, une notification annonce un transcript prêt pour une capture suivie dont les voix sont prêtes. Un clic ouvre la réunion, y compris depuis le Centre de notifications. Le menu **Édition** met à disposition les raccourcis usuels lors de la saisie de la liaison.
 
 Pour un essai sur une instance de démonstration, la variable d'environnement
 `MEMOGLYPH_COMPAGNON_SERVICE` donne un autre nom de service du trousseau ; le dossier des

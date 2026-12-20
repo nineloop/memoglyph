@@ -150,25 +150,20 @@ describe('client API', () => {
     ])
   })
 
-  it('envoie toujours une portée RAG structurée', async () => {
+  it('envoie une portée RAG structurée et transmet seulement le fournisseur explicite', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ answer: 'ok', sources: [] }), { status: 200 }),
     )
     vi.stubGlobal('fetch', fetchMock)
 
-    await ask('Question', { mode: 'project', project_id: 'pid' })
+    await ask('Question', { mode: 'project', project_id: 'pid' }, 'mistral')
 
     expect(fetchMock).toHaveBeenCalledWith('/api/ask', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         question: 'Question', scope: { mode: 'project', project_id: 'pid' },
-        // L'Assistant transporte le provider LLM choisi, comme la transcription
-        // et le compte-rendu : plus de forçage muet.
-        //
-        // Sans fournisseur passé, le défaut est le modèle local de cette installation (`mlx`, voir `FOURNISSEUR_LOCAL_DE_REPLI`) ;
-        // un fournisseur retenu par le compte est passé par l'appelant (`AskPanel`).
-        llm_provider: 'mlx',
+        llm_provider: 'mistral',
       }),
     })
   })

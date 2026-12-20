@@ -1,9 +1,11 @@
+// Le fournisseur autorisé doit être transmis une seule fois au traitement.
+// La route synchrone retirée ne participe plus au contrôle de confidentialité de la réunion.
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { AppConfig, LibraryItem } from '../api'
-import { getCloudUltra, getConfig, getEtatAuth, getFaitsReunion, getReglagesTraitement, getTranscript, lancerCompteRendu, makeReport, setCloudUltra } from '../api'
+import { getCloudUltra, getConfig, getEtatAuth, getFaitsReunion, getReglagesTraitement, getTranscript, lancerCompteRendu, setCloudUltra, streamJob, submitTranscribe } from '../api'
 import { AuthGate } from '../components/AuthGate'
 import { BoutonConfidentialite, ConfidentialitePanel } from '../components/ConfidentialitePanel'
 import { EclFaits } from '../components/EclFaits'
@@ -22,7 +24,7 @@ vi.mock('../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api')>()
   return {
     ...actual, getCloudUltra: vi.fn(), setCloudUltra: vi.fn(), getEtatAuth: vi.fn(), getConfig: vi.fn(),
-    getFaitsReunion: vi.fn(), getTranscript: vi.fn(), makeReport: vi.fn(), getReglagesTraitement: vi.fn(), lancerCompteRendu: vi.fn(),
+    getFaitsReunion: vi.fn(), getTranscript: vi.fn(), getReglagesTraitement: vi.fn(), lancerCompteRendu: vi.fn(), streamJob: vi.fn(), submitTranscribe: vi.fn(),
   }
 })
 
@@ -41,8 +43,9 @@ const config: AppConfig = {
 beforeEach(() => {
   vi.mocked(getCloudUltra).mockReset().mockResolvedValue(INACTIF)
   vi.mocked(setCloudUltra).mockReset()
+  vi.mocked(submitTranscribe).mockReset().mockResolvedValue('job-1')
+  vi.mocked(streamJob).mockReset().mockReturnValue(() => {})
   vi.mocked(getConfig).mockResolvedValue(config)
-  vi.mocked(makeReport).mockReset()
   vi.mocked(getReglagesTraitement).mockReset().mockResolvedValue({ reglages: null })
   vi.mocked(lancerCompteRendu).mockReset().mockResolvedValue({ job_id: 'j1' })
 })
@@ -137,32 +140,21 @@ function deposerUltra(container: HTMLElement) {
                    { target: { files: [new File(['a'], 'rachat.wav', { type: 'audio/wav' })] } })
 }
 
-it('Transcrire : le cloud n’est proposé pour l’ultra-confidentiel que si le réglage est actif', async () => {
+it.each([ACTIF, INACTIF])('transcrit l’ultra-confidentiel sur le Mac avec le réglage cloud à $autorise', async (reglage) => {
   const user = userEvent.setup()
-  vi.mocked(getCloudUltra).mockResolvedValue(ACTIF)
-  const { container, unmount } = render(
-    <LangProvider initiale="fr"><TranscribePanel config={config} onCompleted={vi.fn()} /></LangProvider>, { wrapper: avecConfirmation })
+  vi.mocked(getCloudUltra).mockResolvedValue(reglage)
+  const { container } = render(
+    <LangProvider initiale="fr"><TranscribePanel config={config} onCompleted={vi.fn()} /></LangProvider>,
+    { wrapper: avecConfirmation },
+  )
   deposerUltra(container)
   await user.selectOptions(screen.getByRole('combobox', { name: 'Sensibilité du document' }), 'ultra_confidential')
-  // « En ligne » s'ouvre, puis on regarde si un fournisseur en ligne (hors MLX) peut être choisi.
-  const enLigne = async () => {
-    const bascule = screen.getByRole('button', { name: /^En ligne/ })
-    if (bascule.getAttribute('aria-expanded') !== 'true') await user.click(bascule)
-    return screen.getAllByRole('radio').filter((r) => !/MLX/.test(r.closest('label')?.textContent ?? ''))
-  }
-  await waitFor(async () => { for (const r of await enLigne()) expect(r).not.toBeDisabled() })
-  expect(screen.getByText(/vous autorisez le cloud/)).toBeInTheDocument()
-  unmount()
-
-  // Réglage inactif : le même écran ne le propose pas.
-  vi.mocked(getCloudUltra).mockResolvedValue(INACTIF)
-  const second = render(
-    <LangProvider initiale="fr"><TranscribePanel config={config} onCompleted={vi.fn()} /></LangProvider>, { wrapper: avecConfirmation })
-  deposerUltra(second.container)
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Sensibilité du document' }), 'ultra_confidential')
-  const enLigneRadios = await enLigne()
-  expect(enLigneRadios.length).toBeGreaterThan(0)
-  for (const r of enLigneRadios) expect(r).toBeDisabled()
+  await screen.findByText(reglage.autorise ? /cette transcription reste en local/ : /aucun fournisseur en ligne/)
+  expect(screen.queryByRole('button', { name: /^En ligne/ })).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Lancer la transcription' }))
+  const options = vi.mocked(submitTranscribe).mock.calls[0][1]
+  expect(options).toMatchObject({ audioSurCeMac: true, sensitivity: 'ultra_confidential' })
+  expect(options).not.toHaveProperty('llm_provider')
 })
 
 it('Compte-rendu : avec le réglage actif, le fournisseur choisi n’est plus remplacé par le local', async () => {
@@ -175,9 +167,8 @@ it('Compte-rendu : avec le réglage actif, le fournisseur choisi n’est plus re
   expect(await screen.findByRole('radio', { name: /OpenAI/ })).toBeChecked()
   await user.click(screen.getByRole('button', { name: 'Rédiger ce compte rendu' }))
   await confirmerLaFenetre(user)                                                   // un fournisseur en ligne demande une confirmation avant l'envoi
-  await waitFor(() => expect(lancerCompteRendu).toHaveBeenCalledWith('rachat.md', 'P1', 'openai'))
+  await waitFor(() => expect(lancerCompteRendu).toHaveBeenCalledExactlyOnceWith('rachat.md', 'P1', 'openai'))
   aucuneFenetreDeConfirmation()                                                    // une seule demande, déjà traitée
-  expect(makeReport).not.toHaveBeenCalled()
 })
 
 it('Compte-rendu : un modèle gratuit reste refusé pour l’ultra-confidentiel, même avec le réglage actif', async () => {
@@ -196,7 +187,7 @@ it('Compte-rendu : un modèle gratuit reste refusé pour l’ultra-confidentiel,
   expect(gratuit).toBeDisabled()
   expect(gratuit).not.toBeChecked()                                  // le modèle gratuit retenu n'est pas présélectionné
   expect(screen.getByRole('radio', { name: /OpenAI/ })).toBeEnabled()
-  expect(screen.getByRole('radio', { name: /MLX/ })).toBeChecked()
+  expect(screen.getByRole('radio', { name: /^(En local|Local)$/ })).toBeChecked()
   await user.click(screen.getByRole('button', { name: 'Rédiger ce compte rendu' }))
   await waitFor(() => expect(lancerCompteRendu).toHaveBeenCalledWith('rachat.md', 'P1', 'mlx'))
 })

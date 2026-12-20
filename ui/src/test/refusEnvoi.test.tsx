@@ -3,7 +3,7 @@
  * Jamais `Error: HTTP …`, jamais d'accolade, jamais « Le traitement s'est interrompu » (rien n'a démarré).
  *
  * Les corps sont ceux du serveur, lus dans son code : 400 (horodatages), 403 du nuage (`detail` seul), 403 d'un modèle gratuit
- * (`{detail, code}`), 409 d'un doublon (`{detail, code, job_id, titre}`, le SEUL 409 de cette route), 413 (taille), 422 (liste
+ * (`{detail, code}`), 409 d'un doublon actif, 413 (taille), 422 (liste
  * de validation), 429 (`detail`). Le doublon et le modèle gratuit gardent leur traitement propre.
  *
  * Les assertions de l'écran portent sur ce que la personne voit (le fichier, le bouton, l'absence de suivi), pas sur le balisage.
@@ -13,14 +13,14 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
-  DoublonError, EnvoiRefuseError, ModeleGratuitError, streamJob, submitTranscribe, type AppConfig,
+  deciderEnvoi, DoublonError, EnvoiRefuseError, ModeleGratuitError, streamJob, submitTranscribe, type AppConfig,
 } from '../api'
 import { TranscribePanel } from '../components/TranscribePanel'
 import { CATALOGUES } from '../lib/messages'
 
 vi.mock('../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api')>()
-  return { ...actual, submitTranscribe: vi.fn(), streamJob: vi.fn() }
+  return { ...actual, deciderEnvoi: vi.fn(), submitTranscribe: vi.fn(), streamJob: vi.fn() }
 })
 
 const reelle = async () => (await vi.importActual<typeof import('../api')>('../api')).submitTranscribe
@@ -40,6 +40,7 @@ const LANCER = 'Lancer la transcription'
 
 afterEach(() => vi.unstubAllGlobals())
 beforeEach(() => {
+  vi.mocked(deciderEnvoi).mockReset()
   vi.mocked(submitTranscribe).mockReset()
   vi.mocked(streamJob).mockReset()
 })
@@ -81,6 +82,13 @@ describe("ce que l'API rend pour chaque refus réel", () => {
     const gratuit = await envoyer(403, { detail: 'Un modèle gratuit ne reçoit pas ce document.', code: 'model.free.restricted' })
     expect(gratuit).toBeInstanceOf(ModeleGratuitError)
     expect(gratuit).not.toBeInstanceOf(EnvoiRefuseError)
+  })
+
+  it('un doublon terminé est accepté avec le job retenu et la réunion existante', async () => {
+    const resultat = await envoyer(200, {
+      job_id: 'job-2', reunion_existante: { name: 'reunion.md', project_id: 'p2', titre: 'Point prix' },
+    })
+    expect(resultat).toEqual({ jobId: 'job-2', nomDocument: 'reunion.md', projectId: 'p2', titre: 'Point prix' })
   })
 
   it('une session expirée (401) et une panne (500) ne sont PAS des refus d\'envoi : comportement d\'avant', async () => {
@@ -201,6 +209,44 @@ describe("l'écran dit le refus", () => {
     expect(alerte).not.toHaveTextContent("L’envoi a été refusé")
   })
 
+  it('un doublon terminé lance la transcription du fichier retenu sans le renvoyer', async () => {
+    const user = userEvent.setup()
+    vi.mocked(submitTranscribe).mockResolvedValueOnce({
+      jobId: 'job-2', nomDocument: 'reunion.md', projectId: 'p2', titre: 'Point prix',
+    })
+    vi.mocked(deciderEnvoi).mockResolvedValue('job-2')
+    vi.mocked(streamJob).mockReturnValue(vi.fn())
+    const { container } = render(<TranscribePanel config={config} onCompleted={vi.fn()} />)
+    choisir(container)
+
+    await user.click(screen.getByRole('button', { name: LANCER }))
+
+    expect(await screen.findByText('Ce fichier a déjà été traité. Réunion « Point prix ».')).toBeVisible()
+    expect(streamJob).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: LANCER })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Ajouter quand même' }))
+    expect(submitTranscribe).toHaveBeenCalledTimes(1)
+    expect(deciderEnvoi).toHaveBeenCalledWith('job-2', true)
+    expect(streamJob).toHaveBeenCalledWith('job-2', expect.any(Object))
+  })
+
+  it('ouvrir la réunion existante libère le fichier retenu et ouvre le bon projet', async () => {
+    const user = userEvent.setup()
+    const ouvrir = vi.fn()
+    vi.mocked(submitTranscribe).mockResolvedValueOnce({
+      jobId: 'job-2', nomDocument: 'reunion.md', projectId: 'p2', titre: 'Point prix',
+    })
+    vi.mocked(deciderEnvoi).mockResolvedValue('job-2')
+    const { container } = render(<TranscribePanel config={config} onCompleted={vi.fn()} onViewMeeting={ouvrir} />)
+    choisir(container)
+    await user.click(screen.getByRole('button', { name: LANCER }))
+    await user.click(await screen.findByRole('button', { name: 'Ouvrir la réunion' }))
+
+    expect(deciderEnvoi).toHaveBeenCalledWith('job-2', false)
+    expect(ouvrir).toHaveBeenCalledWith('reunion.md', 'p2')
+    expect(streamJob).not.toHaveBeenCalled()
+  })
+
   it('une panne (500, réseau) garde le comportement d\'avant : ce n\'est pas un refus', async () => {
     const user = userEvent.setup()
     const { container } = surLEcran(new Error('HTTP 500: boum'))
@@ -239,6 +285,21 @@ describe("l'écran dit le refus", () => {
     choisir(container, 'autre.mp3')
 
     expect(screen.queryByText(/L’envoi a été refusé/)).not.toBeInTheDocument()
+  })
+
+  it('un audio trop court ouvre le choix de fichier au lieu de renvoyer le même audio', async () => {
+    const user = userEvent.setup()
+    const { container } = surLEcran(new EnvoiRefuseError(422, null, '', 'audio.too_short', {
+      minimum_seconds: 180, duration_seconds: 72,
+    }))
+    choisir(container)
+    const ouvrir = vi.fn()
+    container.querySelector<HTMLInputElement>('input[type="file"]')!.addEventListener('click', ouvrir)
+    await user.click(screen.getByRole('button', { name: LANCER }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Enregistrement trop court')
+    await user.click(screen.getByRole('button', { name: 'Choisir un autre fichier' }))
+    expect(ouvrir).toHaveBeenCalledOnce()
+    expect(submitTranscribe).toHaveBeenCalledOnce()
   })
 })
 

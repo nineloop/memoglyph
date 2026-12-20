@@ -1,3 +1,5 @@
+// Vérifier le sous-titre sur sa propre ligne sous « En local » et son alignement avec « En ligne ».
+// Le sous-titre indique où le compte rendu est rédigé.
 import { describe, expect, it } from 'vitest'
 import css from '../App.css?raw'
 
@@ -9,9 +11,10 @@ describe('CSS du sélecteur de fournisseur', () => {
     expect(css).toMatch(/\.selecteur-bascule\s*\{[^}]*font:\s*inherit/)
   })
 
-  it('l\'intitulé « Local » a le poids du bouton « En ligne » sans en être un', () => {
-    expect(css).toMatch(/\.selecteur-intitule\s*\{[^}]*font-weight:\s*600/)
+  it('le nom du choix local a le poids du bouton « En ligne » et son sous-titre est sur sa propre ligne', () => {
+    expect(css).toMatch(/\.regenerer-option strong\s*\{[^}]*font-weight:\s*600/)
     expect(css).toMatch(/\.selecteur-bascule\s*\{[^}]*font-weight:\s*600/)
+    expect(css).toMatch(/\.selecteur-detail\s*\{[^}]*display:\s*block/)
   })
 
   it('la liste « En ligne » repliée ne garde ni espace ni hauteur (l\'attribut `hidden` l\'emporte sur la grille)', () => {
@@ -21,10 +24,6 @@ describe('CSS du sélecteur de fournisseur', () => {
   it('le nom et l\'état d\'un fournisseur non configuré s\'empilent avec son aide, sans se coller', () => {
     expect(css).toMatch(/\.selecteur-indispo\s*\{[^}]*flex-direction:\s*column/)
     expect(css).toMatch(/\.selecteur-etat\s*\{[^}]*margin-left/)
-  })
-
-  it('ancre : la règle générale des autres tuiles est toujours celle du second span', () => {
-    expect(css).toMatch(/\.option-tile > span:nth-of-type\(2\)\s*\{[^}]*flex-direction:\s*column/)
   })
 })
 

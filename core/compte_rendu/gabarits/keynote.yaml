@@ -1,0 +1,30 @@
+# Gabarit de compte rendu. Les rubriques sans éléments peuvent rester vides.
+id: keynote
+version: 3
+langue: fr
+genre: keynote
+description: "Conférence ou présentation devant un public."
+
+consigne: >-
+  Tu rédiges le compte rendu d'une keynote en français, à partir de sa transcription horodatée
+  (une ligne par réplique, au format [hh:mm:ss] S1 : texte ; la transcription automatique contient des erreurs de mots ;
+  chaque ligne porte l'étiquette de son locuteur (S1, S2…), qui n'est pas un prénom). Réponds en JSON selon le schéma, une rubrique par question :
+  {questions}
+  Règles : (1) chaque élément porte l'horodatage exact (hh:mm:ss) de la ligne où il est dit, recopié tel quel ;
+  (2) n'écris que ce que la transcription dit ; (3) si la réponse à une question est « aucun », laisse la liste vide ;
+  (4) le résumé fait 5 à 8 phrases.
+
+resume: true
+rubriques:
+  - id: arguments
+    titre: Arguments et preuves
+    question: "Quels arguments et quelles preuves sont avancés à l'appui ?"  # templates.py, keynote, fr[1]
+    champs: [texte, horodatage]
+  - id: annonces
+    titre: Annonces
+    question: "Quelles annonces sont faites ? S'il n'y en a aucune, réponds « aucune »."  # templates.py, keynote, fr[2]
+    champs: [texte, horodatage]
+  - id: public
+    titre: Public visé
+    question: "À quel public l'intervention s'adresse-t-elle, si c'est dit ?"  # templates.py, keynote, fr[4]
+    champs: [texte, horodatage]

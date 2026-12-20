@@ -39,13 +39,6 @@ def _demander(client: TestClient, question: str = "Le budget ?"):
 
 # ---------- Transcrire ----------
 
-def test_un_compte_rendu_sans_horodatage_porte_son_code(client, monkeypatch) -> None:
-    monkeypatch.setattr(api_main.pipeline, "run", lambda *a, **k: None)
-    reponse = client.post("/api/transcribe", files={"file": ("a.wav", b"a")},
-                          data={"report_on": "true", "timestamps": "false"})
-    assert "horodatage" in _refus(reponse, 400, "transcribe.timestamps.required")["detail"]
-
-
 def test_un_fichier_trop_volumineux_porte_son_code(client, monkeypatch) -> None:
     monkeypatch.setattr(config, "MAX_UPLOAD_MB", 0)
     reponse = client.post("/api/transcribe", files={"file": ("a.wav", b"abc")})

@@ -1,16 +1,17 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import type { KeyboardEvent } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import { useLang } from '../lib/langContext'
 import { ThemeToggle } from '../design/primitives'
 import { BoutonAppareils } from './AppareilsPanel'
 import { BoutonDeconnexion, useSession } from './AuthGate'
 import { BoutonComptes } from './ComptesPanel'
 import { BoutonConfidentialite } from './ConfidentialitePanel'
+import { BoutonServices } from './ServicesPanel'
+import { Icon } from './Icon'
 import { LangSelector } from './LangProvider'
 
 /**
- * Le menu « Réglages » de la barre haute : tout ce qui n'est pas de la
- * navigation y est regroupé (Appareils, Confidentialité, Comptes, langue, thème, Se déconnecter).
+ * Le menu de l'avatar rassemble les vues secondaires, l'état des services et les réglages.
  *
  * Patron « divulgation » : un bouton `aria-expanded` et un groupe, plutôt qu'un `role="menu"`
  * qui promettrait des éléments de menu alors que le groupe contient une liste de langues et un
@@ -19,8 +20,19 @@ import { LangSelector } from './LangProvider'
  * fenêtre qu'on vient d'ouvrir.
  */
 const FOCALISABLES = 'button:not([disabled]), select:not([disabled]), [role="radio"]:not([disabled]), a[href]'
+const ECRANS = [
+  { vue: 'voices', libelle: 'app.nav.voices', icone: 'voices' },
+  { vue: 'usage', libelle: 'app.nav.usage', icone: 'usage' },
+  { vue: 'maintenance', libelle: 'app.nav.maintenance', icone: 'maintenance' },
+] as const
 
-export function MenuReglages() {
+export function MenuReglages({ vue, surNaviguer, lectureSeule, corbeille, etatServices }: {
+  vue: string
+  surNaviguer: (vue: (typeof ECRANS)[number]['vue']) => void
+  lectureSeule: boolean
+  corbeille: number
+  etatServices: ReactNode
+}) {
   const { t } = useLang()
   const session = useSession()
   const [ouvert, setOuvert] = useState(false)
@@ -30,6 +42,7 @@ export function MenuReglages() {
   const idGroupe = useId()
   const compte = session?.utilisateur?.identifiant ?? ''
   const initiale = compte ? compte.charAt(0).toLocaleUpperCase() : ''
+  const vueMenu = vue === 'trash' || vue === 'dedup' ? 'maintenance' : vue
 
   function elements(): HTMLElement[] {
     return Array.from(groupe.current?.querySelectorAll<HTMLElement>(FOCALISABLES) ?? [])
@@ -42,11 +55,16 @@ export function MenuReglages() {
 
   useEffect(() => {
     if (!ouvert) return
-    const dehors = (e: MouseEvent) => {
-      if (racine.current && !racine.current.contains(e.target as Node)) setOuvert(false)
+    const dehors = (e: Event) => {
+      const cible = e.target as HTMLElement
+      if (racine.current && !racine.current.contains(cible) && !cible.closest?.('[aria-modal="true"]')) setOuvert(false)
     }
     document.addEventListener('mousedown', dehors)
-    return () => document.removeEventListener('mousedown', dehors)
+    document.addEventListener('touchstart', dehors)
+    return () => {
+      document.removeEventListener('mousedown', dehors)
+      document.removeEventListener('touchstart', dehors)
+    }
   }, [ouvert])
 
   function sur(e: KeyboardEvent<HTMLDivElement>) {
@@ -73,17 +91,28 @@ export function MenuReglages() {
 
   return (
     <div className="reglages" ref={racine} onKeyDown={sur}>
-      <button type="button" ref={bouton} className="chip reglages-bouton"
+      <button type="button" ref={bouton} className="reglages-bouton"
               aria-expanded={ouvert} aria-controls={idGroupe} aria-label={t('reglages.button')}
               title={compte ? t('reglages.account', { nom: compte }) : t('reglages.button')}
               onClick={() => setOuvert((o) => !o)}>
-        {initiale && <span className="reglages-initiale" aria-hidden="true">{initiale}</span>}
-        <span className="reglages-texte">{t('reglages.button')}</span>
+        <span className="reglages-initiale" aria-hidden="true">{initiale || <Icon name="settings" />}</span>
       </button>
       <div id={idGroupe} ref={groupe} role="group" aria-label={t('reglages.menu.aria')}
            className="reglages-menu" hidden={!ouvert}>
+        <div className="reglages-ecrans">
+          {ECRANS.filter((ecran) => !lectureSeule || ecran.vue === 'voices').map(({ vue: cible, libelle, icone }) => (
+            <button type="button" key={cible} className="chip reglages-entree"
+                    aria-current={vueMenu === cible ? 'page' : undefined}
+                    onClick={() => { fermer(true); surNaviguer(cible) }}>
+              <Icon name={icone} /> {t(libelle)}
+              {cible === 'maintenance' && corbeille > 0 && <span className="nav-badge">{corbeille}</span>}
+            </button>
+          ))}
+        </div>
+        {etatServices}
         <BoutonAppareils />
         <BoutonConfidentialite />
+        <BoutonServices />
         <BoutonComptes />
         <div className="reglages-ligne"><span>{t('reglages.language')}</span><LangSelector /></div>
         <div className="reglages-ligne"><span>{t('reglages.theme')}</span><ThemeToggle /></div>

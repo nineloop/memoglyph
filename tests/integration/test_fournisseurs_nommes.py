@@ -1,20 +1,21 @@
 """Les fournisseurs nommés vus par l'API : `/api/config`, plusieurs à la fois, la régénération.
 
-Aucun appel réel : tout passe par un transport simulé ou par le niveau de simulation de `test_regeneration_job.py`
-(`run_stages`, comme pour Mistral). La garde réseau de la suite vérifie qu'aucune de ces routes ne sort de la machine.
+Aucun appel réel : la garde réseau vérifie que le transport simulé est le seul utilisé.
 """
 from __future__ import annotations
 
 import importlib
+import json
 
 import pytest
 
 from api import auth
 from api import main as api_main
 from api.jobs import JobManager
-from core import config, llm
+from core import compte_rendu, config, llm
 from core.experimental import app_report
-from tests.integration.test_regeneration_job import Modele, attendre, connecte, lancer, reunion
+from tests.integration.test_regeneration_job import attendre, connecte, lancer, reunion
+from tests.unit.test_llm_nomme import Transport
 
 pytestmark = [pytest.mark.integration, pytest.mark.sans_session]
 
@@ -33,13 +34,16 @@ def comptes(isolated_stores, tmp_path, monkeypatch):
     return isolated_stores["output_dir"]
 
 
+def reponse_compte_rendu() -> str:
+    gabarit = compte_rendu.charger_gabarit("generique")
+    donnees = {rubrique.id: [] for rubrique in gabarit.rubriques}
+    return json.dumps({**donnees, "resume": "Le prix a été fixé."})
+
+
 @pytest.fixture
-def modele(comptes, monkeypatch) -> Modele:
-    """Le niveau de simulation de la régénération (`run_stages`), comme pour Mistral dans `test_regeneration_job.py`."""
-    from core import report
-    faux = Modele()
-    monkeypatch.setattr(app_report._pipeline, "run_stages", faux)
-    monkeypatch.setattr(report, "classify_genre", lambda *a, **k: "projet")
+def modele(comptes, monkeypatch, nomme) -> Transport:
+    faux = Transport(contenu=reponse_compte_rendu())
+    monkeypatch.setattr(nomme, "client_sans_fuite", faux.fabrique)
     monkeypatch.setattr(app_report.semantic, "index_name", lambda name: 0)
     return faux
 
@@ -105,8 +109,13 @@ def test_la_regeneration_accepte_le_nom_et_le_traite_comme_un_fournisseur_en_lig
     document = reunion(comptes, "alice")
     reponse = lancer(alice, document, llm_provider=nom)
     assert reponse.status_code == 200, reponse.text
-    assert attendre(alice, reponse.json()["job_id"])["status"] == "done"
-    assert [a["provider"] for a in modele.appels] == [nom]
+    fini = attendre(alice, reponse.json()["job_id"])
+    assert fini["status"] == "done"
+    [appel] = modele.requetes
+    assert json.loads(appel.content)["model"] == f"{nom}/modele-de-test"
+    publie = alice.get(f"/api/transcript/{fini['result']['name']}", params={"view_scope": "all"})
+    assert publie.status_code == 200
+    assert publie.json()["meta"]["pipeline"]["llm"]["provider"] == nom
 
 
 @pytest.mark.parametrize("nom", NOMS)
@@ -116,7 +125,7 @@ def test_un_document_ultra_confidentiel_est_refuse_pour_un_nom_en_ligne(comptes,
     document = reunion(comptes, "alice", sensibilite="ultra_confidential")
     reponse = lancer(alice, document, llm_provider=nom)
     assert reponse.status_code == 403
-    assert alice.get("/api/jobs").json()["traitements"] == [] and modele.appels == []      # rien créé, rien envoyé
+    assert alice.get("/api/jobs").json()["traitements"] == [] and modele.requetes == []      # rien créé, rien envoyé
 
 
 def test_un_nom_inconnu_reste_refuse_en_400(comptes, modele) -> None:

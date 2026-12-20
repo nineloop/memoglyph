@@ -2,11 +2,13 @@
 
 Organisation du code, des fichiers et des données.
 
+`POST /api/transcript/{name}/report/jobs` met la rédaction en file. Inkling écrit les comptes rendus en local.
+
 ```mermaid
 flowchart TD
     subgraph UI ["Interface Utilisateur (React + Vite)"]
-        Nav["Navigation — Barre du bas : Transcrire | Bibliothèque | Recherche | Assistant | Plus (Voix · Usage · Maintenance, avec Doublons et Corbeille en onglets)"]
-        Timeline["Timeline SSE 6 étapes (0 à 100%)"]
+        Nav["Navigation : Réunions, Transcrire, Assistant et Recherche"]
+        Timeline["Étapes du traitement et progression SSE"]
         Player["Lecteur audio synchronisé aux timestamps"]
     end
 
@@ -17,10 +19,10 @@ flowchart TD
 
     subgraph Core ["Pipeline de Traitement Local (Python Core)"]
         AudioPrep["FFmpeg : Normalisation PCM 16kHz mono"]
-        STTEngine["STT : Whisper Large v3 Turbo (MLX Apple Silicon)"]
+        STTEngine["Transcription : Cohere par défaut, Whisper en option"]
         DiarEngine["Diarisation : pyannote (community-1) & Registre d'empreintes vocales"]
         LLMProfile["Profilage : Résumé + Détection de genre LLM (MLX · Mistral · OpenAI · Anthropic · OpenRouter · Groq)"]
-        LLMReport["Auto-CR : pipeline riche par strates (MLX · Mistral · OpenAI · Anthropic · OpenRouter · Groq)"]
+        LLMReport["Compte rendu structuré à la demande"]
     end
 
     subgraph Storage ["Source de Vérité & Indexation"]
@@ -34,8 +36,9 @@ flowchart TD
     AudioPrep --> STTEngine
     STTEngine --> DiarEngine
     DiarEngine --> LLMProfile
-    LLMProfile --> LLMReport
-    LLMReport --> MDStore
+    LLMProfile --> MDStore
+    MDStore -->|Transcript source| LLMReport
+    LLMReport -->|Compte rendu| MDStore
     MDStore -.->|"library.reindex()"| SQLiteDB
     MDStore --> TrashDir
 ```
@@ -45,9 +48,6 @@ flowchart TD
 - `ui/` contient l'application React et son proxy de développement.
 - `output/` contient les données personnelles et n'est jamais versionné.
 - `index.db` est dérivé de `output/` et peut être reconstruit.
-
-La conception détaillée est dans [SPEC.md](../SPEC.md). Le journal des décisions
-mesurées est interne et n'est pas publié.
 
 ---
 

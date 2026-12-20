@@ -325,7 +325,7 @@ def test_un_traitement_en_echec_puis_renvoye_cree_un_nouveau_traitement() -> Non
 
 # ---------- Annulation d'un traitement en attente de place ----------
 #
-# Le créneau lourd (`resources._SEM`) est GLOBAL à toute la session de tests : chaque tenue est dans un
+# Le créneau lourd est GLOBAL à toute la session de tests : chaque tenue est dans un
 # `try/finally`, chaque attente a un délai, et chaque tentative attend la FIN du fil de traitement avant la suivante
 # (un traitement annulé est « en échec » tout de suite, mais son fil peut rester bloqué sur le créneau).
 
@@ -337,12 +337,15 @@ def _fils_de_traitement() -> list[threading.Thread]:
 class _CreneauTenu:
     """Un autre travail lourd tient le créneau global tant qu'on ne l'a pas relâché ; toujours relâché à la sortie."""
 
+    def __init__(self, label: str = "autre travail") -> None:
+        self.label = label
+
     def __enter__(self):
         from core import resources
         self.pris, self.relache = threading.Event(), threading.Event()
 
         def occuper() -> None:
-            with resources.heavy(label="autre travail"):
+            with resources.heavy(label=self.label):
                 self.pris.set()
                 self.relache.wait(30)
 
@@ -415,6 +418,30 @@ def test_annuler_et_obtenir_la_place_se_croisent_sans_incoherence_cent_fois() ->
             assert reponse in (["running"], ["done"]), f"tentative {tentative} : réponse inattendue {reponse}"
             assert ran == [job.id] and job.status == "done", f"tentative {tentative} : « déjà en cours » sans exécution"
     assert classees["annule"] + classees["en_cours"] == 100            # ancre : toutes les tentatives sont classées
+
+
+def test_le_creneau_occupe_est_visible_journalise_et_expire(monkeypatch, caplog) -> None:
+    from core import config
+
+    monkeypatch.setattr(config, "ATTENTE_DE_FOND_API_S", 0.3)
+    caplog.set_level("INFO", logger="core.resources")
+    manager = JobManager()
+    avant = {id(t) for t in _fils_de_traitement()}
+    ran: list = []
+    with _CreneauTenu("compte rendu"):
+        job = _lancer_en_attente(manager, ran)
+        attente_liste = manager.entree_liste(job).get("en_attente_de")
+        attente_detail = manager.snapshot(job).get("en_attente_de")
+        _attendre_fin_des_fils(avant)
+
+    assert attente_liste == attente_detail == "rapport"
+    assert ran == [] and job.status == "error"
+    assert job.error_code == "step.error.waitTooLong"
+    assert manager.snapshot(job)["en_attente_de"] is None
+    assert "créneau pris par compte rendu" in caplog.text
+    assert f"attente du créneau par traitement (job {job.id})" in caplog.text
+    assert "titulaire : compte rendu" in caplog.text and "depuis " in caplog.text
+    assert "créneau libéré par compte rendu" in caplog.text
 
 
 def test_trop_d_attente_n_ecrase_pas_annule(monkeypatch) -> None:

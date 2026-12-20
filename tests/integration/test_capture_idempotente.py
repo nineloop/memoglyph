@@ -16,10 +16,11 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from api import auth
+from api import auth, services_compte
 from api import main as api_main
 from api.jobs import JobManager
 from core import docid, library, projects
+from core.stt_mistral import _refus_lisible
 
 pytestmark = [pytest.mark.integration, pytest.mark.sans_session]
 
@@ -243,6 +244,41 @@ def test_deux_envois_simultanes_du_meme_capture_id_ne_font_qu_un_traitement(comp
     assert len(pipeline.appels) == 1
 
 
+def test_deux_envois_simultanes_d_une_capture_trop_courte_sont_refuses(comptes, pipeline, monkeypatch):
+    alice = connecte("alice")
+    appareil = jeton(alice)
+    cid = nouvel_id()
+    autre_envoi = threading.Event()
+    reserver = api_main.jobs.create_or_find_capture
+
+    def reserver_capture(*args, **kwargs):
+        job, cree = reserver(*args, **kwargs)
+        if not cree:
+            autre_envoi.set()
+        return job, cree
+
+    def mesurer(_fichier):
+        assert autre_envoi.wait(5), "le deuxième envoi n'a pas atteint la réservation"
+        return 179.0
+
+    monkeypatch.setattr(api_main.jobs, "create_or_find_capture", reserver_capture)
+    monkeypatch.setattr(api_main.media, "probe_duration", mesurer)
+    reponses = []
+    fils = [threading.Thread(target=lambda: reponses.append(envoyer(appareil, cid))) for _ in range(2)]
+    for fil in fils:
+        fil.start()
+    for fil in fils:
+        fil.join(10)
+
+    assert len(reponses) == 2
+    for reponse in reponses:
+        assert reponse.status_code == 422, reponse.text
+        assert reponse.json()["code"] == "audio.too_short"
+        assert reponse.json()["params"] == {"minimum_seconds": 180, "duration_seconds": 179}
+    assert pipeline.appels == []
+    assert not list(api_main.UPLOAD_DIR.iterdir())
+
+
 def test_un_traitement_en_echec_puis_renvoye_cree_un_nouveau_traitement(comptes, pipeline) -> None:
     alice = connecte("alice")
     appareil = jeton(alice)
@@ -329,3 +365,51 @@ def test_un_capture_id_invalide_est_refuse_avant_tout_travail(comptes, pipeline,
     reponse = envoyer(alice, valeur)
 
     assert reponse.status_code == 400 and pipeline.appels == []
+
+
+@pytest.mark.parametrize(("demande", "statut", "echec_local", "moteurs"), [
+    ({}, 402, False, ["mistral", "whisper"]),
+    ({}, 402, True, ["mistral", "whisper"]),
+    ({"engine": "mistral"}, 402, False, ["mistral"]),
+    ({}, 401, False, ["mistral"]),
+    ({}, 403, False, ["mistral"]),
+    ({}, 429, False, ["mistral"]),
+    ({}, None, False, ["mistral"]),
+    ({"engine": "whisper"}, 402, False, ["whisper"]),
+])
+def test_le_chemin_direct_replie_uniquement_le_402_implicite(pipeline, monkeypatch, demande, statut, echec_local, moteurs):
+    monkeypatch.setattr(services_compte.config, "MISTRAL_API_KEY", "cle-fictive-du-serveur")
+    alice = connecte("alice")
+    assert alice.patch("/api/compte/services", json={"transcription": "mistral"}).status_code == 200
+    appels = []
+    refus = _refus_lisible(statut, "le corps mentionne un précédent HTTP 402") if statut else OSError("réseau")
+    erreur_locale = RuntimeError("Whisper indisponible")
+
+    def transcrire(source, **options):
+        appels.append((source, options))
+        if len(appels) == 1:
+            raise refus
+        if echec_local:
+            raise erreur_locale
+        return pipeline(source, **options)
+
+    monkeypatch.setattr(api_main.pipeline, "run", transcrire)
+    reponse = envoyer(alice, nouvel_id(), language="en", **demande)
+    assert reponse.status_code == 200
+    identifiant = reponse.json()["job_id"]
+    etat = attendre(alice, identifiant)
+    [ligne] = alice.get("/api/jobs").json()["traitements"]
+    assert [options["engine_name"] for _, options in appels] == moteurs
+    assert alice.get("/api/compte/services").json()["transcription"] == "mistral"
+    if moteurs == ["mistral", "whisper"]:
+        assert appels[0][0] == appels[1][0]
+        avant = {k: v for k, v in appels[0][1].items() if k != "engine_name"}
+        apres = {k: v for k, v in appels[1][1].items() if k != "engine_name"}
+        assert avant == apres
+    if moteurs == ["mistral", "whisper"] and not echec_local:
+        assert etat["status"] == "done"
+        assert ligne["repli_mistral"] is True
+    else:
+        assert etat["status"] == "error"
+        assert etat["error"] == str(erreur_locale if echec_local else refus)
+        assert not ligne.get("repli_mistral")

@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import threading
 import time
 import traceback
 import uuid
 from collections import OrderedDict
+from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -25,6 +27,13 @@ class JobEvent:
 
     id: int
     payload: dict
+
+
+@dataclass
+class EnvoiRetenu:
+    cible: Callable[[Callable], dict]
+    nettoyer: Callable[[], None]
+    expiration: threading.Timer
 
 
 @dataclass
@@ -70,8 +79,12 @@ class Job:
     jeton: Optional[str] = None
     # Identifiant d'idempotence d'une capture.
     capture_id: Optional[str] = None
+    # Une capture réservée n'est reçue qu'une fois son dépôt validé.
+    depot_capture: Future[bool] | None = field(default=None, repr=False)
     # SHA-256 du contenu reçu : sert au refus d'un doublon, JAMAIS exposé (ni liste, ni `snapshot`).
     empreinte: Optional[str] = None
+    envoi_retenu: EnvoiRetenu | None = field(default=None, repr=False)
+    envoi_confirme: bool = False
     # Code et paramètres de l'erreur, comme pour les messages : le texte seul perdrait la traduction.
     error_code: Optional[str] = None
     error_params: dict[str, Any] = field(default_factory=dict)
@@ -81,15 +94,13 @@ class Job:
 GROUPES_COMPTE_RENDU = ["extraction", "organisation", "redaction"]
 
 
-def plan_etapes(*, diarize: bool, profile: bool, report_on: bool) -> list[str]:
+def plan_etapes(*, diarize: bool, profile: bool) -> list[str]:
     """Les étapes d'un traitement de transcription, dans l'ordre, selon ses options."""
     plan = ["transcription"]
     if diarize:
         plan.append("locuteurs")
     if profile:
         plan.append("profil")
-    if report_on:
-        plan.extend(GROUPES_COMPTE_RENDU)
     plan.append("ecriture")
     return plan
 
@@ -100,6 +111,29 @@ class JobsBusy(RuntimeError):
 
 class TraitementAnnule(Exception):
     """Levée quand un traitement annulé obtient enfin le créneau : `resources.heavy` le rend aussitôt."""
+
+
+# L'API ne publie que ces catégories, jamais un identifiant ou un libellé libre du titulaire.
+NATURE_PAR_LIBELLE = {
+    "travail de transcription": "transcription",
+    "compte rendu": "rapport",
+    "extraction des faits": "faits",
+    "embeddings": "indexation",
+    "indexation sémantique": "indexation",
+    "réindexation sémantique": "indexation",
+    "indexation des voix": "voix",
+    "réindexation des voix": "voix",
+    "backfill des voix": "voix",
+    "backfill des archives fidèles": "archives",
+}
+
+
+def _nature_attendue(job: Job) -> Optional[str]:
+    if job.en_attente:
+        for label in resources.labels_des_titulaires():
+            if label in NATURE_PAR_LIBELLE:
+                return NATURE_PAR_LIBELLE[label]
+    return None
 
 
 @contextmanager
@@ -122,7 +156,7 @@ def creneau_du_traitement(job: "Job", label: str):
                 raise TraitementAnnule()
             job.en_attente = False
 
-    with resources.heavy(wait=config.ATTENTE_DE_FOND_API_S, label=label,
+    with resources.heavy(wait=config.ATTENTE_DE_FOND_API_S, label=label, job_id=job.id,
                          on_wait=_en_attente, on_acquired=_obtenu):
         yield
 
@@ -161,6 +195,7 @@ class JobManager:
         self._releve = releve
         self._releve_lock = threading.Lock()
         self._releve_instant = 0.0
+        self.releve_durable: Callable[[], list[dict]] = list
 
     def _ecrire_releve(self, force: bool = True) -> None:
         """Recopie les traitements actifs dans `releve`, ou le retire s'il n'y en a plus.
@@ -179,20 +214,21 @@ class JobManager:
             self._releve_instant = maintenant
             actifs = [j for j in list(self._jobs.values()) if j.status in ("pending", "running")]
             try:
-                if not actifs:
-                    self._releve.unlink(missing_ok=True)
-                    return
-                contenu = {"pid": os.getpid(), "traitements": [
+                lignes = self.releve_durable() + [
                     {"id": j.id, "nature": j.nature, "statut": j.status,
                      "progression": round(j.progress, 3), "depuis": j.depuis}
-                    for j in actifs]}
+                    for j in actifs]
+                if not lignes:
+                    self._releve.unlink(missing_ok=True)
+                    return
+                contenu = {"pid": os.getpid(), "traitements": lignes}
                 provisoire = self._releve.with_name(self._releve.name + ".tmp")
                 descripteur = os.open(provisoire, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 with os.fdopen(descripteur, "w", encoding="utf-8") as f:
                     json.dump(contenu, f, ensure_ascii=False)
                 os.chmod(provisoire, 0o600)
                 os.replace(provisoire, self._releve)
-            except OSError as exc:
+            except (OSError, sqlite3.Error) as exc:
                 print(f"[jobs] relevé des traitements non écrit : {exc}")
 
     def get(self, job_id: str) -> Optional[Job]:
@@ -209,6 +245,36 @@ class JobManager:
             if job.status == "pending":
                 self._jobs.pop(job.id, None)
         self._ecrire_releve()
+
+    def retenir_envoi(self, job: Job, cible: Callable[[Callable], dict],
+                      nettoyer: Callable[[], None], delai: float = 300) -> None:
+        """Le job déjà réservé garde le fichier hors du calcul lourd pendant la décision."""
+        minuteur = threading.Timer(delai, self.decider_envoi, (job, False))
+        minuteur.daemon = True
+        with job.lock:
+            job.envoi_retenu = EnvoiRetenu(cible, nettoyer, minuteur)
+            minuteur.start()
+
+    def decider_envoi(self, job: Job, ajouter: bool) -> bool:
+        """Une seule décision prend le fichier. Le minuteur obéit à la même règle."""
+        with job.lock:
+            retenu = job.envoi_retenu
+            if retenu is None:
+                return ajouter and job.envoi_confirme
+            job.envoi_retenu = None
+            job.envoi_confirme = ajouter
+            retenu.expiration.cancel()
+        if ajouter:
+            try:
+                self.run(job, retenu.cible)
+            except RuntimeError:
+                self.discard(job)
+                retenu.nettoyer()
+                raise
+        else:
+            self.discard(job)
+            retenu.nettoyer()
+        return True
 
     def annuler(self, job: Job) -> str:
         """Annule un traitement EN ATTENTE de place. Rend `"annule"` (fait, ou déjà fait) ou l'état actuel (impossible).
@@ -250,8 +316,8 @@ class JobManager:
         for jid in finis[:max(0, len(finis) - self._max_total)]:
             self._jobs.pop(jid, None)
 
-    def _creer_sous_verrou(self, owner: Optional[str], nature: str, **suivi: Any) -> Job:
-        if self.active_count() >= self._max_active:
+    def _creer_sous_verrou(self, owner: Optional[str], nature: str, *, sans_limite: bool = False, **suivi: Any) -> Job:
+        if not sans_limite and self.active_count() >= self._max_active:
             raise JobsBusy(
                 f"{self._max_active} traitement(s) en cours. Réessayez "
                 "quand l'un sera terminé."
@@ -306,7 +372,7 @@ class JobManager:
     def list_for(self, owner: Optional[str]) -> list[Job]:
         """Les traitements d'UN compte, du plus récent au plus ancien."""
         with self._lock:
-            return [j for j in reversed(list(self._jobs.values())) if j.owner == owner]
+            return [j for j in reversed(list(self._jobs.values())) if j.owner == owner and j.envoi_retenu is None]
 
     @staticmethod
     def entree_liste(job: Job) -> dict[str, Any]:
@@ -317,17 +383,20 @@ class JobManager:
         """
         with job.lock:
             meeting = None
+            repli_mistral = False
             if job.status == "done" and isinstance(job.result, dict):
                 meeting = {k: job.result[k] for k in ("name", "meeting_id", "project_id")
                            if k in job.result} or None
+                repli_mistral = job.result.get("repli_mistral") is True
             return {
                 "id": job.id, "nature": job.nature, "statut": job.status,
                 "en_attente": job.en_attente or job.status == "pending",
+                "en_attente_de": _nature_attendue(job),
                 "progression": round(job.progress, 3),
                 "titre": job.titre, "projet_id": job.projet_id, "projet_nom": job.projet_nom,
                 "etape": job.etape, "etapes": job.etapes,
                 "message_code": job.message_code, "message_params": job.message_params,
-                "debut": job.debut, "meeting": meeting,
+                "debut": job.debut, "meeting": meeting, "repli_mistral": repli_mistral,
                 "erreur": job.error, "erreur_code": job.error_code, "erreur_params": job.error_params,
             }
 
@@ -358,6 +427,7 @@ class JobManager:
                 "message_code": job.message_code,
                 "message_params": job.message_params,
                 "result": job.result,
+                "repli_mistral": isinstance(job.result, dict) and job.result.get("repli_mistral") is True,
                 "error": job.error,
                 "error_code": job.error_code,
                 "error_params": job.error_params,
@@ -368,6 +438,7 @@ class JobManager:
                 "etape": job.etape,
                 "etapes": job.etapes,
                 "en_attente": job.en_attente,
+                "en_attente_de": _nature_attendue(job),
                 "debut": job.debut,
             }
 

@@ -1,22 +1,17 @@
-/**
- * L'écran Transcrire et les réglages par défaut du COMPTE : lus une fois à l'ouverture (jamais par le navigateur), appliqués par
- * le même chemin que le clic (le moteur de transcription suit le fournisseur), sans écraser un choix déjà fait, sans jamais
- * écrire à l'ouverture ; « Retenir comme réglages par défaut » écrit le fournisseur, la langue valide, les résultats voulus et la
- * sensibilité seulement si elle est plus stricte que le défaut (voir `sensibiliteRetenue.test.tsx`), et rien d'autre.
- */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+/** Réglages de transcription du compte. */
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { AppConfig, ReglagesTraitement } from '../api'
-import { getReglagesTraitement, setReglagesTraitement, streamJob, submitTranscribe } from '../api'
+import { getReglagesTraitement, retenirReglagesTranscription, streamJob, submitTranscribe } from '../api'
 import { LangProvider } from '../components/LangProvider'
 import { TranscribePanel } from '../components/TranscribePanel'
 
 vi.mock('../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api')>()
   return {
-    ...actual, submitTranscribe: vi.fn(), streamJob: vi.fn(), getReglagesTraitement: vi.fn(), setReglagesTraitement: vi.fn(),
+    ...actual, submitTranscribe: vi.fn(), streamJob: vi.fn(), getReglagesTraitement: vi.fn(), retenirReglagesTranscription: vi.fn(),
   }
 })
 
@@ -49,66 +44,18 @@ beforeEach(() => {
   vi.mocked(submitTranscribe).mockReset().mockResolvedValue('job-1')
   vi.mocked(streamJob).mockReset().mockImplementation(() => vi.fn())
   vi.mocked(getReglagesTraitement).mockReset().mockResolvedValue({ reglages: null })
-  vi.mocked(setReglagesTraitement).mockReset().mockImplementation((async (r: ReglagesTraitement) => ({ reglages: r })) as never)
+  vi.mocked(retenirReglagesTranscription).mockReset().mockResolvedValue(undefined)
 })
 
-/** Le sélecteur : « En ligne » s'ouvre une fois, puis on coche un fournisseur par son nom. */
-async function choisir(nom: RegExp) {
-  const bascule = screen.getByRole('button', { name: /^En ligne/ })
-  if (bascule.getAttribute('aria-expanded') !== 'true') await userEvent.click(bascule)
-  await userEvent.click(screen.getByRole('radio', { name: nom }))
-}
-
 describe('à l\'ouverture', () => {
-  it('applique le fournisseur retenu par le compte, par le même chemin que le choix : le fournisseur en ligne retenu est coché', async () => {
-    vi.mocked(getReglagesTraitement).mockResolvedValue(retenus({ fournisseur: 'openai' }))
+  it('lire les réglages et faire un choix dans le formulaire n’écrit pas au compte', async () => {
+    vi.mocked(getReglagesTraitement).mockResolvedValue(retenus({ langue: 'fr' }))
     monter()
-
-    await waitFor(() => expect(screen.getByRole('radio', { name: /OpenAI/ })).toBeChecked())
-    await lancer()
-    await waitFor(() => expect(submitTranscribe).toHaveBeenCalled())
-    expect(envoi()).toMatchObject({ engine: 'whisper', llm_provider: 'openai' })       // OpenAI n'a pas de transcription : whisper reste
-  })
-
-  it('Mistral retenu : la transcription suit vers Voxtral sans clic ; sans moteur Voxtral déclaré, whisper', async () => {
-    vi.mocked(getReglagesTraitement).mockResolvedValue(retenus({ fournisseur: 'mistral' }))
-    const { unmount } = monter()
-    await waitFor(() => expect(screen.getByRole('radio', { name: /Mistral/ })).toBeChecked())
-    await lancer()
-    await waitFor(() => expect(submitTranscribe).toHaveBeenCalled())
-    expect(envoi()).toMatchObject({ engine: 'mistral', llm_provider: 'mistral' })
-    unmount()
-
-    vi.mocked(submitTranscribe).mockClear()
-    monter({ ...CONFIG, engines: ['whisper'] })
-    await waitFor(() => expect(screen.getByRole('radio', { name: /Mistral/ })).toBeChecked())
-    await lancer()
-    await waitFor(() => expect(submitTranscribe).toHaveBeenCalled())
-    expect(envoi()).toMatchObject({ engine: 'whisper', llm_provider: 'mistral' })
-  })
-
-  it('un fournisseur retenu devenu périmé ou non prêt retombe sur « Local », sans écrire au compte', async () => {
-    for (const absent of ['disparu', 'anthropic']) {
-      vi.mocked(getReglagesTraitement).mockResolvedValue(retenus({ fournisseur: absent }))
-      vi.mocked(submitTranscribe).mockClear()
-      const { unmount } = monter()
-      await waitFor(() => expect(getReglagesTraitement).toHaveBeenCalled())
-      await lancer()
-      await waitFor(() => expect(submitTranscribe).toHaveBeenCalled())
-      expect(envoi()).toMatchObject({ llm_provider: 'mlx', engine: 'whisper' })
-      unmount()
-    }
-    expect(setReglagesTraitement).not.toHaveBeenCalled()
-  })
-
-  it('lire les réglages, choisir un fournisseur ou un réglage n\'écrit JAMAIS au compte : seul « Retenir » écrit', async () => {
-    vi.mocked(getReglagesTraitement).mockResolvedValue(retenus({ fournisseur: 'mistral' }))
-    monter()
-    await waitFor(() => expect(screen.getByRole('radio', { name: /Mistral/ })).toBeChecked())
-    await choisir(/OpenAI/)
-    await userEvent.click(screen.getByRole('checkbox', { name: /Compte rendu automatique/ }))
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Langue parlée' }), 'es')
-    expect(setReglagesTraitement).not.toHaveBeenCalled()
+    const langue = screen.getByRole('combobox', { name: 'Langue parlée' })
+    await waitFor(() => expect(langue).toHaveValue('fr'))
+    await userEvent.selectOptions(langue, 'es')
+    expect(langue).toHaveValue('es')
+    expect(retenirReglagesTranscription).not.toHaveBeenCalled()
   })
 
   it('des réglages illisibles (serveur muet) : les valeurs de départ, l\'écran reste utilisable', async () => {
@@ -116,21 +63,20 @@ describe('à l\'ouverture', () => {
     monter()
     await lancer()
     await waitFor(() => expect(submitTranscribe).toHaveBeenCalled())
-    expect(envoi()).toMatchObject({ llm_provider: 'mlx', engine: 'whisper' })
+    expect(envoi()).toMatchObject({ audioSurCeMac: true })
   })
 
-  it('un choix fait AVANT l\'arrivée des réglages n\'est pas écrasé par eux', async () => {
+  it('la langue choisie avant la lecture des réglages est conservée', async () => {
     let arrivee: (valeur: { reglages: ReglagesTraitement | null }) => void = () => {}
     vi.mocked(getReglagesTraitement).mockReturnValue(new Promise((resolve) => { arrivee = resolve }))
     monter()
-    await choisir(/OpenAI/)
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Langue parlée' }), 'es')
 
-    arrivee(retenus({ fournisseur: 'mistral' }))
-    await waitFor(() => expect(getReglagesTraitement).toHaveBeenCalled())
-    await new Promise((fin) => setTimeout(fin, 0))
+    await act(async () => arrivee(retenus({
+      langue: 'fr', resultats: { compte_rendu: true, titre_resume: true, locuteurs: true },
+    })))
     await lancer()
-    await waitFor(() => expect(submitTranscribe).toHaveBeenCalled())
-    expect(envoi()).toMatchObject({ llm_provider: 'openai' })              // le choix de la personne, pas celui du compte
+    expect(envoi()).toMatchObject({ audioSurCeMac: true, language: 'es', diarize: true })
   })
 
   it('un document ultra-confidentiel choisi avant l\'arrivée des réglages reste local : le fournisseur en ligne retenu ne s\'applique pas', async () => {
@@ -143,20 +89,20 @@ describe('à l\'ouverture', () => {
     await new Promise((fin) => setTimeout(fin, 0))
     await lancer()
     await waitFor(() => expect(submitTranscribe).toHaveBeenCalled())
-    expect(envoi()).toMatchObject({ llm_provider: 'mlx', engine: 'whisper', sensitivity: 'ultra_confidential' })
+    expect(envoi()).toMatchObject({ audioSurCeMac: true, sensitivity: 'ultra_confidential' })
+    expect(envoi()).not.toHaveProperty('llm_provider')
   })
 
-  it('applique aussi la langue et les résultats voulus', async () => {
+  it('applique la langue et demande les voix malgré le choix « sans locuteurs » enregistré', async () => {
     vi.mocked(getReglagesTraitement).mockResolvedValue(retenus({
       fournisseur: 'mlx', langue: 'es', resultats: { compte_rendu: false, titre_resume: false, locuteurs: false } }))
     monter()
 
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Langue parlée' })).toHaveValue('es'))
-    expect(screen.getByRole('checkbox', { name: /Compte rendu automatique/ })).not.toBeChecked()
-    expect(screen.getByRole('checkbox', { name: /Résumé et thèmes/ })).not.toBeChecked()
+    expect(screen.queryByRole('checkbox', { name: /Identifier les locuteurs/ })).not.toBeInTheDocument()
     await lancer()
     await waitFor(() => expect(submitTranscribe).toHaveBeenCalled())
-    expect(envoi()).toMatchObject({ language: 'es', report_on: false, profile: false })
+    expect(envoi()).toMatchObject({ language: 'es', diarize: true })
   })
 
   it('une langue retenue hors de la liste rouvre « Autre » avec ce code', async () => {
@@ -167,59 +113,19 @@ describe('à l\'ouverture', () => {
   })
 })
 
-describe('un fournisseur retenu mais pas configuré se dit, avec son nom, en une ligne', () => {
-  const sansOpenai = { ...CONFIG, llm_ready: { mlx: true, mistral: true, openai: false } } as AppConfig
-  const LIGNE = 'OpenAI, retenu pour votre compte, n’est pas configuré : le traitement se fera en Local.'
-
-  it('la ligne nomme le fournisseur, et l\'envoi part en Local (jamais un autre fournisseur en ligne)', async () => {
-    vi.mocked(getReglagesTraitement).mockResolvedValue(retenus({ fournisseur: 'openai' }))
-    monter(sansOpenai)
-
-    expect(await screen.findByText(LIGNE)).toBeInTheDocument()
-    expect(screen.queryByText(/\.env/)).not.toBeInTheDocument()                    // aucun jargon : pas de nom de fichier de configuration
-    await lancer()
-    await waitFor(() => expect(submitTranscribe).toHaveBeenCalled())
-    expect(envoi()).toMatchObject({ llm_provider: 'mlx', engine: 'whisper' })
-  })
-
-  it('pas de ligne quand le fournisseur retenu est prêt, disparu, ou quand rien n\'est retenu', async () => {
-    for (const reglages of [retenus({ fournisseur: 'mistral' }), retenus({ fournisseur: 'disparu' }), { reglages: null }]) {
-      vi.mocked(getReglagesTraitement).mockResolvedValue(reglages)
-      const { unmount } = monter(sansOpenai)
-      await waitFor(() => expect(getReglagesTraitement).toHaveBeenCalled())
-      await new Promise((fin) => setTimeout(fin, 0))
-      expect(screen.queryByText(/retenu pour votre compte/)).not.toBeInTheDocument()
-      unmount()
-    }
-  })
-
-  it('la ligne disparaît dès que la personne choisit elle-même un fournisseur (elle ne dirait plus vrai)', async () => {
-    vi.mocked(getReglagesTraitement).mockResolvedValue(retenus({ fournisseur: 'openai' }))
-    monter(sansOpenai)
-    await screen.findByText(LIGNE)
-
-    await choisir(/Mistral/)
-
-    expect(screen.queryByText(LIGNE)).not.toBeInTheDocument()
-  })
-})
-
 describe('« Retenir comme réglages par défaut »', () => {
   const retenir = () => userEvent.click(screen.getByRole('button', { name: 'Retenir comme réglages par défaut' }))
 
-  it('écrit le fournisseur, la langue, les résultats voulus et la sensibilité (plus stricte que le défaut), et RIEN d\'autre', async () => {
+  it('écrit les réglages de transcription seulement', async () => {
     monter()
-    await choisir(/OpenAI/)
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Langue parlée' }), 'fr')
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Sensibilité du document' }), 'confidential')
 
     await retenir()
 
-    await waitFor(() => expect(setReglagesTraitement).toHaveBeenCalledTimes(1))
-    const ecrit = vi.mocked(setReglagesTraitement).mock.calls[0][0]
-    expect(ecrit).toEqual({ fournisseur: 'openai', langue: 'fr', resultats: { compte_rendu: true, titre_resume: true, locuteurs: expect.any(Boolean) },
-      sensibilite: 'confidential' })
-    expect(Object.keys(ecrit).sort()).toEqual(['fournisseur', 'langue', 'resultats', 'sensibilite'])
+    await waitFor(() => expect(retenirReglagesTranscription).toHaveBeenCalledTimes(1))
+    const ecrit = vi.mocked(retenirReglagesTranscription).mock.calls[0][0]
+    expect(ecrit).toEqual({ langue: 'fr', sensibilite: 'confidential' })
     expect(await screen.findByRole('status')).toHaveTextContent('Réglages retenus')
   })
 
@@ -230,8 +136,8 @@ describe('« Retenir comme réglages par défaut »', () => {
 
     await retenir()
 
-    await waitFor(() => expect(setReglagesTraitement).toHaveBeenCalledTimes(1))
-    expect(vi.mocked(setReglagesTraitement).mock.calls[0][0].langue).toBe('')
+    await waitFor(() => expect(retenirReglagesTranscription).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(retenirReglagesTranscription).mock.calls[0][0].langue).toBe('')
   })
 
   it('un code libre valide est retenu tel quel', async () => {
@@ -241,12 +147,12 @@ describe('« Retenir comme réglages par défaut »', () => {
 
     await retenir()
 
-    await waitFor(() => expect(setReglagesTraitement).toHaveBeenCalledTimes(1))
-    expect(vi.mocked(setReglagesTraitement).mock.calls[0][0].langue).toBe('pt')
+    await waitFor(() => expect(retenirReglagesTranscription).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(retenirReglagesTranscription).mock.calls[0][0].langue).toBe('pt')
   })
 
   it('un refus du serveur se dit, sans perdre le formulaire', async () => {
-    vi.mocked(setReglagesTraitement).mockRejectedValue(new Error('Connexion requise.'))
+    vi.mocked(retenirReglagesTranscription).mockRejectedValue(new Error('Connexion requise.'))
     monter()
 
     await retenir()

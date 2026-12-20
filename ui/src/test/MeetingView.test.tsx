@@ -1,10 +1,13 @@
+// La réunion lance une seule fois le traitement du compte rendu.
+// Le simulacre synchrone disparaît avec sa route. Le résultat doit toujours s’ajouter à la réunion.
+import { translate } from '../lib/i18n'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 
 import type { AppConfig, LibraryItem, ListeTraitements } from '../api'
 import type { Reunion } from '../lib/meetings'
-import { archiveTranscript, getArchivePlan, getCloudUltra, getConfig, getFinopsSummary, getReglagesTraitement, getTranscript, lancerCompteRendu, makeReport } from '../api'
+import { archiveTranscript, getArchivePlan, getCloudUltra, getConfig, getFinopsSummary, getReglagesTraitement, getTranscript, lancerCompteRendu } from '../api'
 import { LangProvider } from '../components/LangProvider'
 import { MeetingView } from '../components/MeetingView'
 import { TraitementsContext } from '../lib/traitementsContext'
@@ -15,7 +18,6 @@ vi.mock('../api', async (importOriginal) => {
   return {
     ...actual,
     getTranscript: vi.fn(),
-    makeReport: vi.fn(),
     archiveTranscript: vi.fn(),
     getArchivePlan: vi.fn(),
     getConfig: vi.fn(),
@@ -57,10 +59,7 @@ beforeEach(() => {
   vi.mocked(getCloudUltra).mockResolvedValue({ autorise: false, modifie_le: null } as never)
   vi.mocked(getReglagesTraitement).mockResolvedValue({ reglages: null })
   vi.mocked(getFinopsSummary).mockResolvedValue({ available: false })
-  vi.mocked(lancerCompteRendu).mockResolvedValue({ job_id: 'j1' })
-  vi.mocked(makeReport).mockResolvedValue({
-    name: 'report-a.md', content: '# Nouveau compte-rendu', genre: 'town_hall',
-  })
+  vi.mocked(lancerCompteRendu).mockReset().mockResolvedValue({ job_id: 'j1' })
   vi.mocked(getTranscript).mockImplementation(async (name) => {
     if (name.startsWith('report')) {
       return {
@@ -97,8 +96,7 @@ it('ajoute immédiatement un compte-rendu généré à la réunion ouverte', asy
   // Le chemin de la personne : l'onglet Transcript, « Rédiger le compte rendu », le choix du fournisseur, le lancement.
   await user.click(screen.getByRole('button', { name: 'Rédiger le compte rendu' }))
   await user.click(await screen.findByRole('button', { name: 'Rédiger ce compte rendu' }))
-  expect(lancerCompteRendu).toHaveBeenCalledWith('transcript-a.md', 'project-id', 'mlx')
-  expect(makeReport).not.toHaveBeenCalled()                         // plus de route synchrone
+  expect(lancerCompteRendu).toHaveBeenCalledExactlyOnceWith('transcript-a.md', 'project-id', 'mlx')
 
   // Le traitement se termine : la réunion est prévenue, une seule fois, et le nouveau compte rendu s'ajoute.
   rerender(rendu(withoutReport, fin))
@@ -145,6 +143,36 @@ it('distingue les versions par date et heure et ouvre le document choisi', async
   expect(screen.getByRole('tabpanel', { name: 'Transcript' })).toBeVisible()
 })
 
+it.each([
+  { avecCause: false, avertissements: 0 },
+  { avecCause: true, avertissements: 0 },
+  { avecCause: true, avertissements: 1 },
+])('affiche Voix à refaire et garde Rédiger ($avecCause, $avertissements)', async ({ avecCause, avertissements }) => {
+  const sansVoix = { ...transcriptA, diarization: false, n_speakers: null, warnings: avertissements }
+  const cause = 'Le modèle des voix est indisponible.'
+  const meta = {
+    ...(avecCause ? { diarization_error: cause } : {}),
+    ...(avertissements ? { repetition_loops: ['Autre réserve'] } : {}),
+  }
+  vi.mocked(getTranscript).mockResolvedValue({
+    name: sansVoix.name, meta, body: '[00:00:01] Transcript conservé', content: '[00:00:01] Transcript conservé',
+  })
+  render(<MeetingView reunion={{
+    ...reunion, transcripts: [sansVoix], comptesRendus: [], nSpeakers: null,
+    retenu: sansVoix, avertissements,
+  }} onBack={vi.fn()} />)
+
+  expect(screen.getByText('Voix à refaire')).toBeInTheDocument()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Rédiger le compte rendu' })).toBeEnabled())
+  if (avertissements) await userEvent.click(screen.getByRole('button', { name: /1 réserve de qualité/ }))
+  if (avecCause) {
+    expect(await screen.findByText(cause)).toBeInTheDocument()
+    expect(screen.getAllByText(cause)).toHaveLength(1)
+  } else {
+    expect(screen.queryByText(cause)).not.toBeInTheDocument()
+  }
+})
+
 it('rattache chaque réserve au document et à son heure exacts', async () => {
   const user = userEvent.setup()
   render(<MeetingView reunion={reunion} onBack={vi.fn()} />)
@@ -165,8 +193,9 @@ it('permet d’archiver unitairement un compte-rendu ou un transcript', async ()
   await screen.findByRole('heading', { name: 'Décisions' })
 
   await user.click(screen.getByRole('button', { name: 'Archiver ce compte rendu' }))
-  expect(await fenetreDeConfirmation()).toHaveAccessibleName(/^Archiver .* « report-a\.md » \?$/)
-  expect(await phraseDeLaFenetre()).toBe('Le document sera placé dans la corbeille et pourra être supprimé dans l’onglet Maintenance.')
+  const titreArchive = translate('fr', 'text.quote', { texte: 'report-a.md' }).replaceAll('.', '\\.')
+  expect(await fenetreDeConfirmation()).toHaveAccessibleName(new RegExp(String.raw`^Archiver .* ${titreArchive} \?$`))
+  expect(await phraseDeLaFenetre()).toBe('Le document sera placé dans la corbeille et pourra être supprimé dans l’onglet Entretien.')
   expect(archiveTranscript).not.toHaveBeenCalled()
   await confirmerLaFenetre(user)
   expect(archiveTranscript).toHaveBeenCalledWith('report-a.md', 'project-id')
@@ -337,7 +366,7 @@ it('la fenêtre d’archivage nomme le document par son titre lisible, pas par l
 
   await user.click(screen.getByRole('button', { name: 'Archiver ce compte rendu' }))
 
-  expect(await fenetreDeConfirmation()).toHaveAccessibleName(/« Compte rendu du comité »/)
+  expect(await fenetreDeConfirmation()).toHaveAccessibleName(new RegExp(translate('fr', 'text.quote', { texte: 'Compte rendu du comité' })))
   expect(await fenetreDeConfirmation()).not.toHaveAccessibleName(/report-a\.md/)
   await refuser(user)
 })

@@ -2,8 +2,8 @@
 
 Commandes de développement et ce que les tests sur vrais modèles exigent de la machine.
 
-Les captures d'écran et les démonstrations s'appuient sur un corpus public et libre
-de droits, l'AMI Meeting Corpus : voir [docs/corpus-demo.md](corpus-demo.md).
+Les captures d'écran et les démonstrations s'appuient sur un corpus public sous licence
+CC BY 4.0, l’AMI Meeting Corpus : voir [docs/corpus-demo.md](corpus-demo.md).
 
 ```bash
 make hooks       # installe le hook pre-push local
@@ -31,9 +31,7 @@ et c'est la seule vérification du pipeline réel qui existe.
 2. le premier fichier audio de `tests/fixtures/audio/`.
 
 Ce dossier est **gitignoré** : l'audio est personnel, il ne part pas sur le
-distant. Un extrait de 30 secondes suffit — les tests vérifient des propriétés
-(horodatages monotones, absence de boucle de répétition, granularité des
-segments), pas un contenu.
+distant. Un extrait de 30 secondes suffit pour ces tests du moteur de transcription. Ils vérifient les horodatages, les boucles de répétition et la granularité des segments. Le dépôt depuis Transcrire exige au moins trois minutes.
 
 ```bash
 ffmpeg -i "chemin/vers/votre-enregistrement.m4a" -t 30 -c copy \

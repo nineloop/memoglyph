@@ -1,3 +1,4 @@
+import { translate } from '../lib/i18n'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
@@ -31,16 +32,16 @@ describe('l\'indicateur de la barre haute', () => {
     expect(c2).toBeEmptyDOMElement()
   })
 
-  it('tant que la liste est inconnue, la pastille et le nom accessible n’affirment aucun zéro ; un zéro réel reste un zéro', () => {
+  it('tant que la liste est inconnue, le texte et le nom accessible n’affirment aucun zéro ; un zéro réel reste un zéro', () => {
     const inconnue = render(<LangProvider><IndicateurTraitements liste={null} ouvert surBasculer={() => {}} /></LangProvider>)
     const bouton = screen.getByRole('button', { name: 'Traitements' })
-    expect(bouton.querySelector('.indicateur-pastille')).toHaveTextContent('…')
-    expect(bouton.querySelector('.indicateur-pastille')).not.toHaveTextContent('0')
+    expect(bouton).toHaveTextContent('Traitements')
+    expect(bouton).not.toHaveTextContent('0')
     expect(bouton).not.toHaveAccessibleName(/0 en cours/)
     inconnue.unmount()
 
     render(<LangProvider><IndicateurTraitements liste={L([], 0, 0)} ouvert surBasculer={() => {}} /></LangProvider>)
-    expect(screen.getByRole('button').querySelector('.indicateur-pastille')).toHaveTextContent('0')
+    expect(screen.getByRole('button')).toHaveAccessibleName(/0 en cours, 0 en attente/)
   })
 
   it('porte les comptes dans son nom accessible et dans son texte', () => {
@@ -51,9 +52,9 @@ describe('l\'indicateur de la barre haute', () => {
     expect(bouton).toHaveTextContent('2 en attente')
   })
 
-  it('a une pastille réduite avec le nombre total pour le mobile', () => {
+  it('garde les deux états visibles dans la bande mobile', () => {
     render(<LangProvider><IndicateurTraitements liste={L([T()], 1, 2)} ouvert={false} surBasculer={() => {}} /></LangProvider>)
-    expect(document.querySelector('.indicateur-pastille')).toHaveTextContent('3')
+    expect(screen.getByRole('button')).toHaveTextContent('1 en cours · 2 en attente')
   })
 
   it('un clic ouvre ou ferme le panneau', async () => {
@@ -61,6 +62,40 @@ describe('l\'indicateur de la barre haute', () => {
     render(<LangProvider><IndicateurTraitements liste={L([T()], 1, 0)} ouvert={false} surBasculer={basculer} /></LangProvider>)
     await userEvent.click(screen.getByRole('button', { name: /traitements/i }))
     expect(basculer).toHaveBeenCalledTimes(1)
+  })
+
+  it('permet d’ouvrir Traitements après une capture terminée avec repli, file vide', async () => {
+    const basculer = vi.fn()
+    render(<LangProvider><IndicateurTraitements liste={L([T({ statut: 'done', repli_mistral: true, debut: Date.now() / 1000 })])}
+                                              ouvert={false} surBasculer={basculer} /></LangProvider>)
+    await userEvent.click(screen.getByRole('button', { name: 'Traitements' }))
+    expect(basculer).toHaveBeenCalledOnce()
+  })
+
+  it('expire 24 h après le début du dernier repli, sans attendre la prochaine relève', () => {
+    vi.useFakeTimers()
+    try {
+      const debut = Date.now() / 1000 - 24 * 60 * 60 + 1
+      render(<LangProvider><IndicateurTraitements liste={L([
+        T({ id: 'ancien', statut: 'done', repli_mistral: true, debut: debut - 60 }),
+        T({ id: 'dernier', statut: 'done', repli_mistral: true, debut }),
+      ])} ouvert={false} surBasculer={() => {}} /></LangProvider>)
+      act(() => vi.advanceTimersByTime(999))
+      expect(screen.getByRole('button', { name: 'Traitements' })).toBeVisible()
+      act(() => vi.advanceTimersByTime(1))
+      expect(screen.queryByRole('button', { name: 'Traitements' })).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('anime le signal uniquement avec un traitement en cours', () => {
+    const { container, rerender } = render(<LangProvider><IndicateurTraitements liste={L([T()], 1, 0)}
+                                               ouvert={false} surBasculer={() => {}} /></LangProvider>)
+    expect(container.querySelector('.indicateur-rotation')).toBeInTheDocument()
+    rerender(<LangProvider><IndicateurTraitements liste={L([T({ statut: 'pending', en_attente: true })], 0, 1)}
+                                                 ouvert={false} surBasculer={() => {}} /></LangProvider>)
+    expect(container.querySelector('.indicateur-signal .icon')).not.toHaveClass('indicateur-rotation')
   })
 
   it('reste affiché tant que le panneau est ouvert, même quand tout est fini', () => {
@@ -98,6 +133,27 @@ describe('le panneau des traitements', () => {
     expect(within(item).queryByRole('progressbar')).not.toBeInTheDocument()
   })
 
+  it('place une interruption en tête et relance le job sur un clic', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'))
+    try {
+      monter(L([T({ id: 'suivant' }), T({ id: 'interrompu', statut: 'error', etat_file: 'a_reprendre',
+        etape_arret: 'locuteurs', etapes_faites: ['transcription'], titre: 'Point préparation' })]))
+      const interruption = screen.getAllByRole('listitem')[0]
+      expect(interruption).toHaveTextContent('Fait : Transcription.')
+      expect(interruption).toHaveTextContent('Arrêté à l’étape « Voix ».')
+      expect(fetch).not.toHaveBeenCalled()
+      await userEvent.click(within(interruption).getByRole('button', { name: 'Relancer' }))
+      expect(fetch).toHaveBeenCalledWith('/api/jobs/interrompu/restart', expect.objectContaining({ method: 'POST' }))
+    } finally {
+      fetch.mockRestore()
+    }
+  })
+
+  it('nomme la tâche qui occupe le créneau', () => {
+    monter(L([T({ en_attente: true, en_attente_de: 'rapport' })], 0, 1))
+    expect(screen.getByText('En attente d’un compte rendu.')).toBeInTheDocument()
+  })
+
   it('un traitement terminé dit « il y a 2 min » (comme l\'anglais « 2 min ago »), pas « depuis »', () => {
     monter(L([T({ statut: 'done', progression: 1, debut: 1000 + 4 * 60 + 10 - 2 * 60 })]))
     const item = screen.getByRole('listitem')
@@ -105,10 +161,24 @@ describe('le panneau des traitements', () => {
     expect(item).not.toHaveTextContent('depuis')
   })
 
+  it.each([
+    ['fr', 'Mistral a refusé la demande (crédits absents ou épuisés). La transcription a été faite sur le Mac.'],
+    ['en', 'Mistral declined the request (credits unavailable or exhausted). The transcription was done on the Mac.'],
+  ])('annonce le repli de la transcription terminée en %s', (langue, phrase) => {
+    localStorage.setItem('memoglyph.lang', langue)
+    monter(L([
+      T({ id: 'repli', statut: 'done', repli_mistral: true }),
+      T({ id: 'normal', statut: 'done' }),
+      T({ id: 'interrompu', statut: 'error', etat_file: 'a_reprendre', repli_mistral: true }),
+    ]))
+    expect(screen.getAllByText(phrase)).toHaveLength(1)
+    expect(screen.getByText(phrase).closest('li')).toHaveAttribute('data-traitement', 'repli')
+  })
+
   it('un traitement terminé renvoie à SA réunion', async () => {
     const { surOuvrir } = monter(L([T({ statut: 'done', progression: 1,
       meeting: { name: 'a.md', meeting_id: 'M1', project_id: 'P' } })]))
-    const lien = screen.getByRole('link', { name: /ouvrir la réunion « visio du 2 novembre »/i })
+    const lien = screen.getByRole('link', { name: translate('fr', 'traitements.open.aria', { titre: 'visio du 2 novembre' }) })
     expect(lien).toHaveAttribute('href', expect.stringContaining('reunion=M1'))
     await userEvent.click(lien)
     expect(surOuvrir).toHaveBeenCalledWith({ name: 'a.md', meeting_id: 'M1', project_id: 'P' })
@@ -258,12 +328,12 @@ describe('annuler un traitement en attente', () => {
       annule({ id: 'x2', titre: 'Déjà annulé' }),
     ], 1, 2))
     expect(screen.getAllByRole('button', { name: /^Annuler le traitement/ })).toHaveLength(1)
-    expect(screen.getByRole('button', { name: 'Annuler le traitement « Attend »' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: translate('fr', 'traitements.cancel.aria', { titre: 'Attend' }) })).toBeInTheDocument()
   })
 
   it('porte un nom accessible avec le titre, et une cible tactile de classe dédiée', () => {
     monterAnnulable(L([attente()], 0, 1))
-    const bouton = screen.getByRole('button', { name: 'Annuler le traitement « Comité »' })
+    const bouton = screen.getByRole('button', { name: translate('fr', 'traitements.cancel.aria', { titre: 'Comité' }) })
     expect(bouton).toHaveTextContent('Annuler')
     expect(bouton).toHaveClass('traitement-annuler')
   })
@@ -310,14 +380,14 @@ describe('annuler un traitement en attente', () => {
 
   it('après l\'annulation, le focus passe à la ligne suivante ; sans autre ligne, au déclencheur du panneau', async () => {
     const deux = monterAnnulable(L([attente({ id: 'w1', titre: 'Premier' }), attente({ id: 'w2', titre: 'Second' })], 0, 2))
-    await userEvent.click(screen.getByRole('button', { name: 'Annuler le traitement « Premier »' }))
+    await userEvent.click(screen.getByRole('button', { name: translate('fr', 'traitements.cancel.aria', { titre: 'Premier' }) }))
     await confirmerLaFenetre(userEvent)
     await waitFor(() => expect(deux.rafraichir).toHaveBeenCalled())
     expect(document.activeElement).toBe(document.querySelector('[data-traitement="w2"]'))
     deux.unmount()
 
     monterAnnulable(L([attente({ id: 'w1', titre: 'Seul' })], 0, 1))
-    await userEvent.click(screen.getByRole('button', { name: 'Annuler le traitement « Seul »' }))
+    await userEvent.click(screen.getByRole('button', { name: translate('fr', 'traitements.cancel.aria', { titre: 'Seul' }) }))
     await confirmerLaFenetre(userEvent)
     await waitFor(() => expect(document.activeElement).toBe(document.querySelector('.indicateur-traitements')))
   })

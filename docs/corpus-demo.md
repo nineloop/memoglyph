@@ -1,7 +1,7 @@
 # Corpus de démo : AMI Meeting Corpus
 
 Les captures d'écran, les tests sur vrais modèles et les démonstrations de Memoglyph
-s'appuient sur un corpus **public et libre de droits**, jamais sur des réunions
+s'appuient sur un corpus **public sous licence CC BY 4.0**, jamais sur des réunions
 réelles d'utilisateurs.
 
 ## Ce qu'il contient
@@ -41,8 +41,8 @@ ce qui manque.
 
 ## Où il sert
 
-- `tools/corpus_demo.extrait` découpe des extraits de deux minutes à l'exécution, pour
-  les parcours de vérification.
+- `tools/corpus_demo.extrait` découpe un fichier à la durée demandée pour un essai.
+  Un dépôt dans Transcrire nécessite un extrait d’au moins trois minutes.
 - La bibliothèque de démo, `demo/bibliotheque/output/`, est produite sur ce corpus.
 
 ## Licence et attribution

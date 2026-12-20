@@ -1,9 +1,7 @@
 """Les routes adressables par identifiant sont-elles bornées par la portée ?
 
-Piège mesuré de ce lot : les tests d'intégration existants créent presque tout
-dans la boîte de réception. Un durcissement qui casserait tout resterait vert.
-CHAQUE test ci-dessous crée donc son document dans un SECOND projet, puis
-l'atteint depuis la portée d'un AUTRE — le seul chemin qui prouve la borne.
+Chaque test crée son document dans un autre projet que la portée utilisée
+pour l’atteindre. La traversée de deux projets vérifie le contrôle de portée.
 """
 
 from __future__ import annotations
@@ -101,12 +99,15 @@ def test_generation_de_cr_hors_portee_refusee(client, deux_projets, monkeypatch)
 
     monkeypatch.setattr("core.report.generate_report", make_report)
 
+    # Le dépôt hors portée doit être refusé avant toute lecture et tout traitement.
+    # Les contrôles de la route synchrone subsistent sur /report/jobs.
     hors = client.post(
-        "/api/transcript/client.md/report",
+        "/api/transcript/client.md/report/jobs",
         params={"view_scope": deux_projets["inbox"].id},
     )
     assert hors.status_code == 404
     assert lus == []  # rien n'a été lu, donc rien n'a pu partir
+    assert client.get("/api/jobs").json()["traitements"] == []
 
 
 # --- Gravité 3 : lecture ----------------------------------------------------
@@ -266,7 +267,9 @@ def test_portee_absente_rend_422_pas_un_404_muet(client, deux_projets) -> None:
         (client.get, "/api/transcript/client.md/audio"),
         (client.get, "/api/transcript/client.md/archive-plan"),
         (client.delete, "/api/transcript/client.md"),
-        (client.post, "/api/transcript/client.md/report"),
+        # Le dépôt du compte rendu vérifie toujours la présence de view_scope.
+        # La route par traitements est désormais l’unique point d’entrée pour la rédaction.
+        (client.post, "/api/transcript/client.md/report/jobs"),
         (client.get, f"/api/meetings/{meeting_id}"),
         (client.delete, f"/api/meetings/{meeting_id}"),
     ):

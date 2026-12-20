@@ -25,7 +25,7 @@ public enum Cle: String, CaseIterable, Sendable {
     // Pastille de la liaison : forme + libellé.
     case pastilleLiee, pastilleHorsLigne, pastilleVerification, pastilleNonRelie, pastilleRefusee
     // Destination (ligne de tête du menu).
-    case destinationCeMac, destinationProjetParDefaut, projetNonClasse
+    case destinationProjetParDefaut, projetNonClasse
     // Traitements en cours et en attente.
     case enAttenteUn, enAttentePlusieurs, enAttenteDetail, detailAutres
     // Étapes (depuis les codes de message du serveur).
@@ -36,6 +36,11 @@ public enum Cle: String, CaseIterable, Sendable {
     case capturePreteAvertissements, captureEchecTraitement, captureSuiviInterrompu
     case captureAttenteOccupe, captureAttenteInjoignable, captureAttenteIncident
     case captureNonEnvoyee
+    case menuCaptures, menuOuvrir, menuOuvrirSuivi, menuVoirFichier, menuOuvrirRelancer, menuOuvrirRegenerer, menuOuvrirRediger
+    case captureEnvoiMenu, capturePasEnvoyee, captureAucunSon, captureAucunSonAide, captureAttente, captureTranscription, captureTranscriptionEtapes
+    case captureTranscriptPret, captureVoixARefaire, captureRedaction, captureCompteRenduPret, captureCompteRenduARefaire
+    case captureTranscriptionARelancer, captureIndisponible, raisonAudioTropCourt, captureTropCourte
+    case captureAppelDu, captureVideoDu
     // Raisons en une phrase (jamais un code HTTP ni un message du serveur).
     case raisonJetonRefuse, raisonIntrouvable, raisonRefus, raisonInjoignable, raisonLecture
     // Confirmation à l'acceptation.
@@ -45,12 +50,20 @@ public enum Cle: String, CaseIterable, Sendable {
     case menuOuvrirDossier, menuQuitter, menuProjetEnvoi, menuProjetParDefaut, menuOublier
     case menuDemarrerVisio, menuDemarrerReplay, menuArreter, menuAutresProcessus
     case menuRienNeJoue, menuListeImpossible, menuReprendreSur, menuEnregistrement
+    case menuEdition, menuCouper, menuCopier, menuColler, menuToutSelectionner
+    case menuEnregistrer, menuEnregistrerAppel, menuAutreCapture, menuAppelEnCours
+    case menuGroupeAppel, menuGroupeVideo, menuToutLeSon, menuToutLeSonAide, menuAutresApplications
+    case menuReglages, menuReunions, menuMemoglyphArrete, menuCapturesEnAttente, menuLiaisonActive, destinationLocale
+    case menuLiaisonNonRelie, menuLiaisonVerification
+    case menuNotifications, notificationsAActiver, notificationsActivees, notificationsDesactivees
+    case dlgNotificationsTitre, dlgNotificationsTexte, dlgContinuer, dlgPlusTard
+    case menuCapturesAReprendre, menuCaptureEnCours, menuCaptureALire
     // Fenêtre d'enregistrement (accessibilité).
     case panneauArreter, panneauMicro, panneauVisio
     // Alertes en direct, rappels au démarrage, menu Visio.
     case alerteMicroDecroche, alerteSaturation, alerteEcho, alertePeripheriqueChange, alerteProcessusDisparu
     case rappelCasque, rappelParticipants, rappelUsagePrive, rappelDestination
-    case visioAppelEnCours, visioToutLeSon, visioAucunAppel, visioSafariWeb
+    case visioAppelEnCours, visioAucunAppel, visioSafariWeb
     // Boîtes de dialogue.
     case dlgDemarrerTitre, dlgDemarrer, dlgAnnuler, dlgOK, dlgFinder
     case dlgMicroRefuseTitre, dlgMicroRefuse, dlgMicroAttenteTitre, dlgMicroAttente
@@ -115,6 +128,20 @@ public enum Texte {
         langue == .fr ? "\(nom) : \(texte)" : "\(nom): \(texte)"
     }
 
+    public static func titreCaptureLocale(_ fichier: String, _ langue: Langue, avecHeure: Bool = false) -> String {
+        guard let (visio, debut) = NomCapture.modeEtDebut(fichier) else {
+            return (fichier as NSString).deletingPathExtension
+        }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: langue == .fr ? "fr_FR" : "en_US")
+        format.timeZone = .gmt
+        format.setLocalizedDateFormatFromTemplate("MMMd")
+        let titre = phrase(visio ? .captureAppelDu : .captureVideoDu, langue, ["date": format.string(from: debut)])
+        guard avecHeure else { return titre }
+        format.setLocalizedDateFormatFromTemplate("jm")
+        return titre + ", " + format.string(from: debut)
+    }
+
     // MARK: - Étapes
 
     /// Le groupe d'une étape, comme `core/etapes.py` : du plus précis au plus général.
@@ -167,12 +194,53 @@ public enum Texte {
         case .jetonRefuse: return phrase(.raisonJetonRefuse, langue)
         case .introuvable: return phrase(.raisonIntrouvable, langue)
         case .injoignable: return phrase(.raisonInjoignable, langue)
+        case .audioTropCourt(let minimum, let duree):
+            return phrase(.raisonAudioTropCourt, langue, ["minimum": dureeCompacte(minimum), "duree": dureeCompacte(duree)])
         case .refuse(let code, _): return phrase(code == 0 ? .raisonLecture : .raisonRefus, langue)
         case .accepte, .dejaRecue: return phrase(.captureRecue, langue)
         }
     }
 
     // MARK: - État d'une capture
+
+    public static func statutServeur(_ etat: EtatCaptureServeur, _ langue: Langue) -> (principal: Cle, sousTitre: String) {
+        let principal: Cle
+        var parametres: [String: String] = [:]
+        var voixEnPlus = false
+        switch etat {
+        case .enAttente: principal = .captureAttente
+        case .transcription(let etape, let total):
+            if let etape, let total, etape > 0, etape <= total {
+                principal = .captureTranscriptionEtapes
+                parametres = ["etape": String(etape), "total": String(total)]
+            } else {
+                principal = .captureTranscription
+            }
+        case .aRelancer: principal = .captureTranscriptionARelancer
+        case .indisponible: principal = .captureIndisponible
+        case .prete(let voixARefaire, let compteRendu, _, _):
+            switch compteRendu {
+            case .aFaire: principal = voixARefaire ? .captureVoixARefaire : .captureTranscriptPret
+            case .redaction: principal = .captureRedaction
+            case .pret: principal = .captureCompteRenduPret
+            case .aRefaire: principal = .captureCompteRenduARefaire
+            }
+            voixEnPlus = voixARefaire && compteRendu != .aFaire
+        }
+        let libelle = phrase(principal, langue, parametres)
+        return (principal, voixEnPlus ? libelle + " · " + phrase(.captureVoixARefaire, langue) : libelle)
+    }
+
+    private static func dureeCompacte(_ secondes: Int) -> String {
+        let minutes = secondes / 60
+        let reste = secondes % 60
+        if minutes == 0 { return "\(reste) s" }
+        return reste == 0 ? "\(minutes) min" : "\(minutes) min \(reste) s"
+    }
+
+    public static func sousTitreAudioTropCourt(_ duree: Int, _ langue: Langue) -> String {
+        phrase(.captureTropCourte, langue, ["duree": dureeCompacte(duree)])
+    }
 
     /// La ligne du menu pour une capture. `fichier` ne sert qu'à l'identifier pour l'utilisateur.
     public static func ligne(_ etat: EtatCapture, actifs: Int = 0, _ langue: Langue = .systeme) -> String {
@@ -215,7 +283,7 @@ public enum Texte {
         "pastilleLiee": "● Liée", "pastilleHorsLigne": "○ Hors ligne",
         "pastilleVerification": "◌ Vérification…", "pastilleNonRelie": "○ Non reliée",
         "pastilleRefusee": "⚠︎ Liaison refusée",
-        "destinationCeMac": "ce Mac", "destinationProjetParDefaut": "projet par défaut",
+        "destinationProjetParDefaut": "projet par défaut",
         "projetNonClasse": "Non classé", "menuOublier": "Oublier la liaison",
         "enAttenteUn": "en attente : 1 traitement en cours",
         "enAttentePlusieurs": "en attente : {n} traitements en cours",
@@ -232,6 +300,20 @@ public enum Texte {
         "captureAttenteInjoignable": "Memoglyph est injoignable · nouvel essai dans {delai}",
         "captureAttenteIncident": "Memoglyph a eu un incident · nouvel essai dans {delai}",
         "captureNonEnvoyee": "Capture non envoyée : {raison}",
+        "menuCaptures": "Captures", "menuOuvrir": "Ouvrir", "menuOuvrirSuivi": "Ouvrir le suivi",
+        "menuVoirFichier": "Voir le fichier", "menuOuvrirRelancer": "Ouvrir, puis Relancer",
+        "menuOuvrirRegenerer": "Ouvrir, puis Régénérer", "menuOuvrirRediger": "Ouvrir, puis Rédiger",
+        "captureEnvoiMenu": "Envoi", "capturePasEnvoyee": "Pas encore envoyée", "captureAucunSon": "Aucun son",
+        "captureAucunSonAide": "L’audio est gardé, pas envoyé.",
+        "captureAttente": "En attente", "captureTranscription": "Transcription",
+        "captureTranscriptionEtapes": "Transcription · {etape}/{total}",
+        "captureTranscriptPret": "Transcript prêt", "captureVoixARefaire": "Voix à refaire",
+        "captureRedaction": "Rédaction", "captureCompteRenduPret": "Compte rendu prêt",
+        "captureCompteRenduARefaire": "Compte rendu à refaire", "captureTranscriptionARelancer": "Transcription à relancer",
+        "captureIndisponible": "Réunion indisponible",
+        "captureAppelDu": "Appel Visio du {date}", "captureVideoDu": "Vidéo du {date}",
+        "captureTropCourte": "Trop court · {duree}",
+        "raisonAudioTropCourt": "Enregistrement trop court : il faut au moins {minimum} pour le transcrire. Celui-ci dure {duree}.",
         "raisonJetonRefuse": "le jeton est refusé, reliez à nouveau le compagnon",
         "raisonIntrouvable": "Memoglyph ne connaît pas cette adresse ou ce projet",
         "raisonRefus": "Memoglyph a refusé cette capture",
@@ -244,12 +326,29 @@ public enum Texte {
         "menuRenvoyerCaptures": "Renvoyer les captures en attente ({n})",
         "menuRelier": "Relier à Memoglyph…", "menuChangerLiaison": "Changer la liaison à Memoglyph…",
         "menuOuvrirDossier": "Ouvrir le dossier des captures", "menuQuitter": "Quitter",
-        "menuProjetEnvoi": "Projet d'envoi", "menuProjetParDefaut": "Projet par défaut du compte",
+        "menuProjetEnvoi": "Ranger dans", "menuProjetParDefaut": "Projet par défaut du compte",
+        "menuEnregistrer": "Enregistrer", "menuEnregistrerAppel": "Enregistrer {nom}",
+        "menuAutreCapture": "Enregistrer autre chose", "menuAppelEnCours": "Appel en cours",
+        "menuGroupeAppel": "Un appel, avec mon micro", "menuGroupeVideo": "Une vidéo, sans mon micro",
+        "menuToutLeSon": "Tout le son", "menuToutLeSonAide": "Toutes les applications à la fois",
+        "menuAutresApplications": "Autres applications", "menuReglages": "Réglages", "menuReunions": "Réunions",
+        "menuMemoglyphArrete": "Memoglyph est arrêté", "menuCapturesEnAttente": "Vos captures attendent ici",
+        "menuLiaisonActive": "Relié", "destinationLocale": "en local",
+        "menuLiaisonNonRelie": "Non relié", "menuLiaisonVerification": "Vérification…",
+        "menuNotifications": "Notifications…", "notificationsAActiver": "À activer",
+        "notificationsActivees": "Activées", "notificationsDesactivees": "Désactivées",
+        "dlgNotificationsTitre": "Être prévenu quand le transcript est prêt ?",
+        "dlgNotificationsTexte": "Memoglyph vous prévient quand une capture est transcrite. La notification montre le titre de la réunion, jamais son contenu. Le système va ensuite vous demander l’autorisation.",
+        "dlgContinuer": "Continuer", "dlgPlusTard": "Plus tard",
+        "menuCapturesAReprendre": "Quelque chose à reprendre", "menuCaptureEnCours": "Une réunion se prépare",
+        "menuCaptureALire": "Quelque chose à lire",
         "menuDemarrerVisio": "Démarrer en Visio", "menuDemarrerReplay": "Démarrer en Replay",
         "menuArreter": "Arrêter", "menuAutresProcessus": "Autres processus…",
         "menuRienNeJoue": "Rien ne joue : lancez la vidéo, puis rouvrez ce menu",
         "menuListeImpossible": "Liste impossible : {detail}",
-        "menuReprendreSur": "Reprendre sur {nom} (PID {pid})", "menuEnregistrement": "Enregistrement",
+        "menuReprendreSur": "Reprendre sur {nom}", "menuEnregistrement": "Enregistrement",
+        "menuEdition": "Édition", "menuCouper": "Couper", "menuCopier": "Copier",
+        "menuColler": "Coller", "menuToutSelectionner": "Tout sélectionner",
         "panneauArreter": "Arrêter l'enregistrement", "panneauMicro": "Micro", "panneauVisio": "Visio",
         "alerteMicroDecroche": "Le micro ne capte plus rien : vérifiez le casque ou le micro.",
         "alerteSaturation": "Le micro sature : baissez le volume ou éloignez-le.",
@@ -260,7 +359,7 @@ public enum Texte {
         "rappelParticipants": "Prévenez les participants que la réunion est enregistrée.",
         "rappelUsagePrive": "Un replay enregistré reste pour votre usage privé.",
         "rappelDestination": "Destination : {lieu}",
-        "visioAppelEnCours": "Appel en cours : {nom}", "visioToutLeSon": "Tout le son du Mac",
+        "visioAppelEnCours": "Appel en cours : {nom}",
         "visioAucunAppel": "Aucun appel détecté : lancez l'appel, puis rouvrez ce menu",
         "visioSafariWeb": "Safari (son des pages web)",
         "dlgDemarrerTitre": "Enregistrer {nom} en {mode} ?", "dlgDemarrer": "Démarrer", "dlgAnnuler": "Annuler",
@@ -295,7 +394,7 @@ public enum Texte {
         "pastilleLiee": "● Linked", "pastilleHorsLigne": "○ Offline",
         "pastilleVerification": "◌ Checking…", "pastilleNonRelie": "○ Not linked",
         "pastilleRefusee": "⚠︎ Link refused",
-        "destinationCeMac": "this Mac", "destinationProjetParDefaut": "default project",
+        "destinationProjetParDefaut": "default project",
         "projetNonClasse": "Unclassified", "menuOublier": "Forget the link",
         "enAttenteUn": "waiting: 1 job running",
         "enAttentePlusieurs": "waiting: {n} jobs running",
@@ -312,6 +411,20 @@ public enum Texte {
         "captureAttenteInjoignable": "Memoglyph is unreachable · trying again in {delai}",
         "captureAttenteIncident": "Memoglyph had a problem · trying again in {delai}",
         "captureNonEnvoyee": "Capture not sent: {raison}",
+        "menuCaptures": "Captures", "menuOuvrir": "Open", "menuOuvrirSuivi": "Open job tracking",
+        "menuVoirFichier": "Show file", "menuOuvrirRelancer": "Open, then retry voices",
+        "menuOuvrirRegenerer": "Open, then regenerate", "menuOuvrirRediger": "Open, then write a report",
+        "captureEnvoiMenu": "Sending", "capturePasEnvoyee": "Not sent yet", "captureAucunSon": "No sound",
+        "captureAucunSonAide": "The audio is kept on file.",
+        "captureAttente": "Waiting", "captureTranscription": "Transcribing",
+        "captureTranscriptionEtapes": "Transcribing · {etape}/{total}",
+        "captureTranscriptPret": "Transcript ready", "captureVoixARefaire": "Voices need retrying",
+        "captureRedaction": "Writing report", "captureCompteRenduPret": "Report ready",
+        "captureCompteRenduARefaire": "Report needs retrying", "captureTranscriptionARelancer": "Transcription needs retrying",
+        "captureIndisponible": "Meeting unavailable",
+        "captureAppelDu": "Video call on {date}", "captureVideoDu": "Video on {date}",
+        "captureTropCourte": "Too short · {duree}",
+        "raisonAudioTropCourt": "Recording too short: it needs at least {minimum} to be transcribed. This one lasts {duree}.",
         "raisonJetonRefuse": "the token is refused, link the companion again",
         "raisonIntrouvable": "Memoglyph does not know this address or project",
         "raisonRefus": "Memoglyph refused this capture",
@@ -324,12 +437,29 @@ public enum Texte {
         "menuRenvoyerCaptures": "Send waiting captures again ({n})",
         "menuRelier": "Link to Memoglyph…", "menuChangerLiaison": "Change the link to Memoglyph…",
         "menuOuvrirDossier": "Open the captures folder", "menuQuitter": "Quit",
-        "menuProjetEnvoi": "Upload project", "menuProjetParDefaut": "Account default project",
+        "menuProjetEnvoi": "Send to project", "menuProjetParDefaut": "Account default project",
+        "menuEnregistrer": "Record", "menuEnregistrerAppel": "Record {nom}",
+        "menuAutreCapture": "Record something else", "menuAppelEnCours": "Call in progress",
+        "menuGroupeAppel": "A call, with my mic", "menuGroupeVideo": "A video, without my mic",
+        "menuToutLeSon": "All audio", "menuToutLeSonAide": "Every app at once",
+        "menuAutresApplications": "Other apps", "menuReglages": "Settings", "menuReunions": "Meetings",
+        "menuMemoglyphArrete": "Memoglyph is stopped", "menuCapturesEnAttente": "Your captures wait here",
+        "menuLiaisonActive": "Linked", "destinationLocale": "locally",
+        "menuLiaisonNonRelie": "Not linked", "menuLiaisonVerification": "Checking…",
+        "menuNotifications": "Notifications…", "notificationsAActiver": "Not set up",
+        "notificationsActivees": "On", "notificationsDesactivees": "Off",
+        "dlgNotificationsTitre": "Get notified when the transcript is ready?",
+        "dlgNotificationsTexte": "Memoglyph lets you know when a capture has been transcribed. The notification shows the meeting title, never its content. Your system will then ask for permission.",
+        "dlgContinuer": "Continue", "dlgPlusTard": "Not now",
+        "menuCapturesAReprendre": "Something needs attention", "menuCaptureEnCours": "A meeting is processing",
+        "menuCaptureALire": "Something to read",
         "menuDemarrerVisio": "Start in Visio mode", "menuDemarrerReplay": "Start in Replay mode",
         "menuArreter": "Stop", "menuAutresProcessus": "Other processes…",
         "menuRienNeJoue": "Nothing is playing: start the video, then reopen this menu",
         "menuListeImpossible": "Cannot list: {detail}",
-        "menuReprendreSur": "Resume on {nom} (PID {pid})", "menuEnregistrement": "Recording",
+        "menuReprendreSur": "Resume on {nom}", "menuEnregistrement": "Recording",
+        "menuEdition": "Edit", "menuCouper": "Cut", "menuCopier": "Copy",
+        "menuColler": "Paste", "menuToutSelectionner": "Select All",
         "panneauArreter": "Stop recording", "panneauMicro": "Mic", "panneauVisio": "Call",
         "alerteMicroDecroche": "The microphone picks up nothing: check the headset or the microphone.",
         "alerteSaturation": "The microphone is clipping: lower the volume or move it away.",
@@ -340,7 +470,7 @@ public enum Texte {
         "rappelParticipants": "Tell the participants that the meeting is being recorded.",
         "rappelUsagePrive": "A recorded replay stays for your private use.",
         "rappelDestination": "Destination: {lieu}",
-        "visioAppelEnCours": "Call in progress: {nom}", "visioToutLeSon": "All Mac audio",
+        "visioAppelEnCours": "Call in progress: {nom}",
         "visioAucunAppel": "No call detected: start the call, then reopen this menu",
         "visioSafariWeb": "Safari (web page audio)",
         "dlgDemarrerTitre": "Record {nom} in {mode} mode?", "dlgDemarrer": "Start", "dlgAnnuler": "Cancel",
@@ -400,12 +530,11 @@ public extension Rappels {
 public extension LigneVisio {
     func libelle(_ langue: Langue) -> String {
         let affiche = ChoixVisio.nom(self, langue)
-        return enAppel ? Texte.phrase(.visioAppelEnCours, langue, ["nom": affiche]) : (joue ? "● " : "") + affiche
+        return enAppel ? Texte.phrase(.visioAppelEnCours, langue, ["nom": affiche]) : affiche
     }
 }
 
 public extension ChoixVisio {
-    static func toutLeSon(_ langue: Langue) -> String { Texte.phrase(.visioToutLeSon, langue) }
     static func aucunAppel(_ langue: Langue) -> String { Texte.phrase(.visioAucunAppel, langue) }
     /// Le nom d'affichage d'une ligne du menu Visio : celui qu'a calculé `menu`, sauf pour Safari (web).
     static func nom(_ ligne: LigneVisio, _ langue: Langue) -> String {

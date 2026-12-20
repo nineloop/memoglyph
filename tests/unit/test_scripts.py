@@ -241,6 +241,18 @@ def test_stop_retire_un_temoin_llm_perime(tmp_path: Path) -> None:
 
 # ---------- Démarrage : une pile déjà en marche garde ses ports ----------
 
+def test_start_explique_comment_installer_les_dependances_ui(tmp_path: Path) -> None:
+    (tmp_path / "ui").mkdir()
+    _bin(tmp_path, "python-factice", "exit 1\n")
+    env = _env(tmp_path, PYTHON=str(tmp_path / "bin" / "python-factice"))
+
+    result = _lancer(tmp_path, "start.sh", env)
+
+    assert result.returncode == 1
+    assert "lance `npm --prefix ui ci`" in result.stderr
+    assert not (tmp_path / ".memoglyph-ports").exists()
+
+
 def test_un_second_start_reprend_les_ports_de_la_pile_en_marche(
     tmp_path: Path, serveur_factice,
 ) -> None:
@@ -346,7 +358,7 @@ def _pile_a_lancer(tmp_path: Path, python: str, curl: str, **extra: str) -> dict
     Le faux interpréteur répond oui au contrôle de dépendances (`-c`), puis
     joue l'API ; le faux `npm` joue Vite et vit 30 s.
     """
-    (tmp_path / "ui").mkdir()
+    (tmp_path / "ui" / "node_modules").mkdir(parents=True)
     _bin(tmp_path, "lsof", "exit 1\n")          # aucun port pris
     _bin(tmp_path, "ffmpeg", "exit 0\n")
     _bin(tmp_path, "npm", "exec sleep 30\n")

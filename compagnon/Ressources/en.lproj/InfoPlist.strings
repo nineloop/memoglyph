@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "The companion records your voice during a call when you ask it to, so Memoglyph can transcribe it.";
+"NSAudioCaptureUsageDescription" = "The companion records app audio when you ask it to, so Memoglyph can transcribe it.";

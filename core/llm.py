@@ -12,7 +12,7 @@ from __future__ import annotations
 import ipaddress
 from typing import Any, Callable, Literal, Optional, TypeVar, get_args
 
-from . import config, llm_anthropic, llm_compatible, llm_mistral, llm_mlx, llm_nomme, llm_openai, modeles_gratuits, sensitivity
+from . import config, llm_anthropic, llm_compatible, llm_inkling, llm_mistral, llm_mlx, llm_nomme, llm_openai, modeles_gratuits, sensitivity
 from .llm_base import LLMEngine, LLMError, LLMMalformedOutputError
 
 # Ré-exporté ici parce que la production l'attrape sous ce nom (`llm.LLMError`
@@ -34,12 +34,13 @@ __all__ = [
 #
 # `ollama` est SORTI de la cible produit : le local tourne sur MLX, et aucun
 # moteur Ollama n'est au registre.
-Fournisseur = Literal["mistral", "cloud", "mlx", "openai", "anthropic", "compatible", "openrouter", "groq"]
+Fournisseur = Literal["mistral", "cloud", "mlx", "openai", "anthropic", "compatible", "openrouter", "groq", "inkling"]
 FOURNISSEURS: tuple[str, ...] = get_args(Fournisseur)
 
 # Moteurs au registre que l'interface ne propose pas : `/api/config` les
 # tait et la relance des faits les refuse. Vide : l'écran propose tout le registre.
-HORS_INTERFACE: frozenset[str] = frozenset()
+# `inkling` sert le compte rendu local quand l'utilisateur choisit le local (`moteur_compte_rendu`).
+HORS_INTERFACE: frozenset[str] = frozenset({"inkling"})
 
 # LE fournisseur par défaut, en UN seul endroit.
 #
@@ -68,6 +69,8 @@ MOTEURS: dict[str, LLMEngine] = {
     # « auto-hébergés » : leur identité dit « en ligne », pas leur adresse (`llm_nomme.py`).
     "openrouter": llm_nomme.MoteurNomme(llm_nomme.PROFILS["openrouter"]),
     "groq": llm_nomme.MoteurNomme(llm_nomme.PROFILS["groq"]),
+    # Compte rendu local : Inkling dans le processus (mlx-vlm). Rien n'est chargé à la construction.
+    "inkling": llm_inkling.InklingEngine(),
 }
 
 # « cloud » est un alias historique de « mistral », annoncé par l'API et encore
@@ -90,6 +93,30 @@ def valider_fournisseur(provider: str) -> str:
             f"Connus : {', '.join(FOURNISSEURS)}"
         )
     return provider
+
+
+def fournisseur_compte_rendu(provider: str) -> str:
+    """Le compte rendu accepte OVH en plus du registre général."""
+    if provider == "ovh":
+        return provider
+    return _ALIAS.get(valider_fournisseur(provider), provider)
+
+
+def moteur_compte_rendu(provider: str) -> str:
+    """Le moteur qui écrit le compte rendu. Le local (`mlx` sur la boucle locale) passe par Inkling dans le
+    processus ; un `MLX_HOST` distant reste sur son serveur, et tout autre fournisseur sur le sien."""
+    if _ALIAS.get(provider, provider) == "mlx" and est_local("mlx"):
+        return "inkling"
+    return provider
+
+
+def modele_compte_rendu(provider: str) -> str:
+    return config.OVH_CHAT_MODEL.strip() if provider == "ovh" else modele_servi(provider)
+
+
+def ovh_compte_rendu() -> dict[str, str | bool] | None:
+    modele = modele_compte_rendu("ovh")
+    return {"modele": modele, "pret": bool(config.OVH_AI_ENDPOINTS_ACCESS_TOKEN.strip())} if modele else None
 
 
 def moteur(provider: str = FOURNISSEUR_DEFAUT) -> LLMEngine:
@@ -126,6 +153,8 @@ def est_local(provider: str = FOURNISSEUR_DEFAUT) -> bool:
     usage. Ne lève pas : un fournisseur non reconnu n'est simplement « pas local ».
     """
     cible = _ALIAS.get(provider, provider)
+    if cible == "inkling":
+        return True  # dans le processus : aucune adresse, rien ne sort de la machine
     if cible == "mlx":
         return hote_local(getattr(MOTEURS.get("mlx"), "host", None) or config.MLX_HOST)
     if cible == "compatible":
@@ -180,7 +209,7 @@ def _normalise(nom: str, appel: Callable[[], T]) -> T:
     """
     try:
         return appel()
-    except LLMError:
+    except (LLMError, sensitivity.EnvoiRefuse):
         raise
     except Exception as exc:  # noqa: BLE001 — voir la docstring
         raise LLMError(f"Appel {nom} impossible ({type(exc).__name__})") from exc
@@ -285,6 +314,12 @@ def modele_servi(provider: str = FOURNISSEUR_DEFAUT, model: Optional[str] = None
     return moteur(provider).modele_servi(model)
 
 
+def compter_invite_json(systeme: str, utilisateur: str, schema: dict, *, provider: str) -> int | None:
+    """Comptage local facultatif, sans génération ni envoi de l’invite."""
+    compter = getattr(moteur(provider), "compter_invite_json", None)
+    return compter(systeme, utilisateur, schema) if compter is not None else None
+
+
 def _controler_envoi(cible: LLMEngine, provider: str, envoi: sensitivity.Envois, model: Optional[str] = None) -> None:
     """La règle de sensibilité, AVANT tout appel au moteur (`sensitivity.verifier_envoi`).
 
@@ -350,6 +385,7 @@ def chat_json(
     temperature: float = 0.1,
     seed: Optional[int] = None,
     envoi: sensitivity.Envois = None,
+    recontroler_aux_essais: bool = False,
 ) -> dict[str, Any]:
     """Réponse JSON parsée, avec ses contraintes de sortie.
 
@@ -370,7 +406,11 @@ def chat_json(
     `envoi` : comme pour `chat`, vérifié avant tout appel au moteur.
     """
     cible = moteur(provider)
-    _controler_envoi(cible, provider, envoi, model)
+    if recontroler_aux_essais and isinstance(cible, llm_nomme.MoteurNomme):
+        moteur_nomme = cible
+        cible = _MoteurNommeRecontrole(moteur_nomme, lambda: _controler_envoi(moteur_nomme, provider, envoi, model))
+    else:
+        _controler_envoi(cible, provider, envoi, model)
     return _normalise(
         cible.name,
         lambda: cible.chat_json(
@@ -379,6 +419,18 @@ def chat_json(
             temperature=temperature, seed=seed,
         ),
     )
+
+
+class _MoteurNommeRecontrole(llm_nomme.MoteurNomme):
+    """Relit l'accord avant chaque requête, y compris après l'attente de quota d'un rapport."""
+
+    def __init__(self, source: llm_nomme.MoteurNomme, avant_envoi: Callable[[], None]) -> None:
+        super().__init__(source.profil)
+        self._source, self._avant_envoi = source, avant_envoi
+
+    def _sdk(self):
+        self._avant_envoi()
+        return self._source._sdk()
 
 
 def unload(provider: str = FOURNISSEUR_DEFAUT) -> bool:

@@ -9,9 +9,13 @@ dependencies = [
     "argon2-cffi==25.1.0",
     "fastapi==0.139.2",
     "httpx==0.28.1",
+    "llguidance==1.9.1",
     "mcp==2.3.0",
-    "mlx==0.32.0",
+    "mlx==0.32.5",
+    "mlx-audio==0.6.10",
     "mlx-lm==0.31.3",
+    "mlx-metal==0.32.5; sys_platform == 'darwin'",
+    "mlx-vlm==0.8.3",
     "mlx-whisper==0.4.3",
     "numpy==2.4.6",
     "openai==2.49.0",
@@ -23,6 +27,7 @@ dependencies = [
     "torch==2.11.0",
     "transformers==5.14.1",
     "uvicorn==0.51.0",
+    "websockets==17.4",
 ]
 
 [dependency-groups]
@@ -40,21 +45,15 @@ dev = [
     "mcp==2.3.0",
     # `numpy`, `pyannote.core` et `requests` sont dans `[project].dependencies`
     # ou tirés en transitif ailleurs, mais la CI n'installe QUE ce groupe. Sans
-    # eux, `tests/unit/test_empreintes_bornes.py` et
-    # `test_contrat_diarisation_cloud.py` importent dans le vide — et un import
-    # RATÉ AU NIVEAU MODULE interrompt la COLLECTE pytest entière : zéro test
-    # exécuté, pas un de moins. Quinze runs CI y sont passés sans que personne
-    # ne le voie.
+    # eux, les imports de `tests/unit/test_empreintes_bornes.py` et de
+    # `test_contrat_diarisation_cloud.py` échouent pendant la collecte.
     #
     # `pyannote.core` n'est PAS le modèle : c'est la structure de données
     # (Segment, Timeline). Mesuré : il tire pandas, il ne tire pas torch. Le
     # profil reste sans runtime ML, ce que le commentaire ci-dessus promet.
     "numpy==2.4.6",
-    # `openai` est importé AU NIVEAU MODULE par `core/llm_mlx.py`, lui-même
-    # importé par `core/llm.py` — donc par presque toute la suite. Absent, la
-    # COLLECTE pytest s'interrompt et ZÉRO test s'exécute, sans que rien ne
-    # rougisse d'autre. C'est le défaut que `test_profil_ci_suffit.py` traque,
-    # et il l'a attrapé sur ce lot même.
+    # La collecte pytest importe `core/llm_mlx.py` via `core/llm.py`.
+    # Le client HTTP `openai` doit donc être disponible dans le groupe dev.
     #
     # Il a sa place dans ce profil sans runtime ML : c'est un client HTTP en
     # Python pur (il tire `distro`, `jiter`, `sniffio`), portable sur Linux, au
@@ -81,6 +80,10 @@ diar = [
 # Le dépôt est exécuté depuis sa racine ; api/ et core/ n'ont pas besoin d'être
 # copiés dans site-packages.
 package = false
+# Le compte rendu Inkling utilise la génération texte de mlx-vlm.
+exclude-dependencies = [
+    { package = { name = "mlx-vlm", version = "0.8.3" }, dependencies = ["datasets", "opencv-python"] },
+]
 
 [tool.ruff]
 target-version = "py311"

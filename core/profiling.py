@@ -2,7 +2,7 @@
 
 Deux niveaux :
 - **Quantitatif** (sans LLM) : temps de parole, part, nb de tours, mots par locuteur.
-- **Qualitatif** (via Ollama) : type de conversation, résumé, rôle/ton/points clés
+- **Qualitatif** (via Ollama) : type de conversation, résumé, rôle et points clés
   de chaque locuteur.
 """
 
@@ -74,13 +74,13 @@ def _transcript_for_llm(transcript: Transcript, diarized: bool) -> str:
 # la sortie du modèle (une consigne en français le fait répondre en français,
 # même si elle dit « réponds en anglais »).
 _LANG_DIRECTIVE = {
-    "en": "CRITICAL — write EVERY text value (summary, topics, roles, tone, key points) in ENGLISH, not French.",
-    "fr": "IMPÉRATIF — rédige CHAQUE valeur textuelle (résumé, thèmes, rôles, ton, points clés) en FRANÇAIS.",
-    "es": "IMPORTANTE — escribe CADA valor de texto (resumen, temas, roles, tono, puntos clave) en ESPAÑOL.",
-    "de": "WICHTIG — schreibe JEDEN Textwert (Zusammenfassung, Themen, Rollen, Ton, Kernpunkte) auf DEUTSCH.",
-    "it": "IMPORTANTE — scrivi OGNI valore testuale (riassunto, temi, ruoli, tono, punti chiave) in ITALIANO.",
-    "pt": "IMPORTANTE — escreva CADA valor de texto (resumo, temas, papéis, tom, pontos-chave) em PORTUGUÊS.",
-    "nl": "BELANGRIJK — schrijf ELKE tekstwaarde (samenvatting, onderwerpen, rollen, toon, kernpunten) in het NEDERLANDS.",
+    "en": "CRITICAL — write EVERY text value (summary, topics, roles, key points) in ENGLISH, not French.",
+    "fr": "IMPÉRATIF — rédige CHAQUE valeur textuelle (résumé, thèmes, rôles, points clés) en FRANÇAIS.",
+    "es": "IMPORTANTE — escribe CADA valor de texto (resumen, temas, roles, puntos clave) en ESPAÑOL.",
+    "de": "WICHTIG — schreibe JEDEN Textwert (Zusammenfassung, Themen, Rollen, Kernpunkte) auf DEUTSCH.",
+    "it": "IMPORTANTE — scrivi OGNI valore testuale (riassunto, temi, ruoli, punti chiave) in ITALIANO.",
+    "pt": "IMPORTANTE — escreva CADA valor de texto (resumo, temas, papéis, pontos-chave) em PORTUGUÊS.",
+    "nl": "BELANGRIJK — schrijf ELKE tekstwaarde (samenvatting, onderwerpen, rollen, kernpunten) in het NEDERLANDS.",
 }
 
 _SYSTEM = (
@@ -141,7 +141,7 @@ def _instruction_anglaise(body: str, diarized: bool, speaker_labels: list[str]) 
             '  "conversation": {"type": "...", "summary": "...", "topics": ["...", "..."]},\n'
             '  "speakers": {\n'
             f'    // one entry per speaker, keys EXACTLY among: {labels}\n'
-            '    "Speaker 1": {"role": "...", "tone": "...", "key_points": ["...", "..."]}\n'
+            '    "Speaker 1": {"role": "...", "key_points": ["...", "..."]}\n'
             '  }\n'
             '}'
         )
@@ -150,7 +150,7 @@ def _instruction_anglaise(body: str, diarized: bool, speaker_labels: list[str]) 
             f"({labels}). For the conversation: give its type (interview, debate, "
             "monologue, meeting…), a 2-3 sentence summary, and 3-5 topics. "
             "For EACH speaker: their likely role (e.g. interviewer, expert, host…), "
-            "their tone, and 2-4 key points they argue or raise. "
+            "and 2-4 key points they argue or raise. "
             "Reminder: put a NAME in the role only if the speaker introduces themselves "
             "or is addressed by that name; a merely mentioned name does not identify "
             "them (otherwise write the role alone, without a name). "
@@ -203,7 +203,7 @@ def analyze(
             '  "conversation": {"type": "...", "summary": "...", "topics": ["...", "..."]},\n'
             '  "speakers": {\n'
             f'    // une entrée par locuteur, clés EXACTES parmi : {labels}\n'
-            '    "Speaker 1": {"role": "...", "tone": "...", "key_points": ["...", "..."]}\n'
+            '    "Speaker 1": {"role": "...", "key_points": ["...", "..."]}\n'
             '  }\n'
             '}'
         )
@@ -212,7 +212,7 @@ def analyze(
             f"({labels}). Pour la conversation : donne son type (interview, débat, "
             "monologue, réunion…), un résumé de 2-3 phrases, et 3-5 thèmes. "
             "Pour CHAQUE locuteur : son rôle probable (ex. intervieweur, expert, "
-            "animateur…), son ton, et 2-4 points clés qu'il défend/aborde. "
+            "animateur…) et 2-4 points clés qu'il défend/aborde. "
             "Rappel : ne mets un NOM dans le rôle que si le locuteur se présente "
             "ou est interpellé par ce nom ; un nom simplement cité ne l'identifie "
             "pas (sinon écris juste le rôle, sans nom). "
@@ -318,7 +318,6 @@ def profile(
         merged.pop("talk_time_sec", None)
         a = per_speaker[label]
         merged["role"] = clean_roles.get(label)
-        merged["tone"] = a.get("tone")
         merged["key_points"] = a.get("key_points", [])
         speakers[label] = merged
 

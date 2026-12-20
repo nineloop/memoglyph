@@ -63,8 +63,13 @@ def _poser_env(chemin: Path) -> bool:
 _poser_env(_fichier_env())
 
 # --- Modèles ---
-# Whisper = moteur STT par défaut (détection de langue fiable)
 WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
+WHISPER_DETECTION_MODEL = "mlx-community/whisper-base-mlx"
+WHISPER_DETECTION_REVISION = "1e3e249fb8d01c655324bd6841b1deadffd6d04c"
+WHISPER_DETECTION_TAILLE_MO = 144  # 143 724 466 octets arrondis
+COHERE_STT_MODEL = "mlx-community/cohere-transcribe-2.0-8bit"
+COHERE_STT_REVISION = "062c60e1cbad7fdb2591235b569fb8ba6b709f8b"
+COHERE_STT_TAILLE_MO = 2570  # taille arrondie des quatre fichiers de cette révision
 # Mistral API Voxtral Mini STT & Chat
 MISTRAL_API_KEY = os.getenv("MISTRAL_API_KEY", "")
 # Version ÉPINGLÉE, et non l'alias `voxtral-mini-latest`.
@@ -107,6 +112,9 @@ OPENAI_CHAT_MODEL = getenv_compat("OPENAI_CHAT_MODEL", "gpt-5.6-luna"
 # Anthropic (4e fournisseur, chemin cloud). Identifiant de modèle tel que publié, sans
 # alias flottant : `claude-haiku-5-5` par défaut, `claude-sonnet-5-5` au choix.
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+# OVHcloud AI Endpoints ne sert que les comptes rendus, avec un modèle explicitement configuré.
+OVH_AI_ENDPOINTS_ACCESS_TOKEN = os.getenv("OVH_AI_ENDPOINTS_ACCESS_TOKEN", "")
+OVH_CHAT_MODEL = os.getenv("OVH_CHAT_MODEL", "")
 # Serveur compatible OpenAI (Ollama, LM Studio, vLLM…) : l'URL de son API (`…/v1`
 # compris), le modèle à demander, et une clé facultative. Sans URL ni modèle, le
 # fournisseur n'est pas proposé. Relus par `load_env`, comme les clés.
@@ -241,9 +249,21 @@ MLX_LLM_MODEL = getenv_compat("MLX_LLM_MODEL", "mlx-community/Qwen3-4B-Instruct-
 )
 MLX_HOST = getenv_compat("MLX_HOST", "127.0.0.1")
 # Modèle local de l'ECL seule : Granite 4.2 8B, réflexion coupée, le modèle local le
-# plus précis avec la consigne « gabarit ». Le compte rendu garde MLX_LLM_MODEL.
+# plus précis avec la consigne « gabarit ».
 # Absent du cache, l'ECL le signale et retombe sur MLX_LLM_MODEL (`core/ecl.py`).
 ECL_MLX_MODEL = getenv_compat("ECL_MLX_MODEL", "ibm-granite/granite-4.2-8b-q4-mlx")
+# --- Compte rendu local : Inkling dans le processus (core/llm_inkling.py, mlx-vlm) ---
+# Le compte rendu local charge Inkling dans le processus puis rend sa mémoire après la rédaction.
+# MLX_LLM_MODEL sert le profilage, le genre et l'Assistant.
+# Identifiant du cache Hugging Face, ou chemin d'un dossier de modèle MLX déjà sur le disque.
+INKLING_MODEL = getenv_compat("INKLING_MODEL", "lmstudio-community/Inkling-2-Mini-MLX-4bit")
+# Contexte du compte rendu local avec Inkling : celui des mesures (98 304 jetons). Il couvre une réunion
+# d'environ 1 h 43 avec locuteurs ; au-delà, la forme compacte puis le refus typé (ContexteDepasse).
+INKLING_NUM_CTX = int(getenv_compat("INKLING_NUM_CTX", "98304"))
+INKLING_MAX_TOKENS = int(getenv_compat("INKLING_MAX_TOKENS", "8000"))
+# Jetons lus par pas de préremplissage (défaut de mlx-vlm 0.8.3 : 2048). Effet sur la mémoire à mesurer :
+# le masque d'attention des couches globales croît avec ce pas fois la longueur de l'invite.
+INKLING_PREFILL = int(getenv_compat("INKLING_PREFILL", "2048"))
 # Les faits de la réunion (ECL) : expérimentaux, coupés par défaut ; `MEMOGLYPH_FAITS=1`
 # les active. Coupés, ni onglet, ni routes, ni outil MCP `lire_faits`, ni `ecl-extraire`,
 # ni réindex des faits au démarrage : aucun modèle des faits n'est chargé. Les fichiers
@@ -442,31 +462,17 @@ VOICE_THRESHOLD = float(getenv_compat("VOICE_THRESHOLD", "0.5"))
 
 # --- Garde-fous de ressources ---
 MAX_UPLOAD_MB = int(getenv_compat("MAX_UPLOAD_MB", "2048"))
+DUREE_MIN_TRANSCRIPTION_S = 180
 MAX_ACTIVE_JOBS = int(getenv_compat("MAX_ACTIVE_JOBS", "2"))
 MAX_HEAVY_TASKS = int(getenv_compat("MAX_HEAVY_TASKS", "1"))
 # Historique des traitements : 50 terminés PAR COMPTE, 200 au total (un compte très actif
 # n'efface pas l'historique d'un autre).
 MAX_JOB_HISTORY = int(getenv_compat("MAX_JOB_HISTORY", "50"))
 MAX_JOB_HISTORY_TOTAL = int(getenv_compat("MAX_JOB_HISTORY_TOTAL", "200"))
-# Attente du créneau lourd pour un traitement lancé comme job par l'API : 3 h (un compte rendu
-# derrière une transcription longue ne doit pas échouer). Le pipeline en ligne de commande garde
-# sa valeur d'avant (900 s).
-ATTENTE_DE_FOND_API_S = 3 * 3600
+# Un traitement en file derrière une longue réunion doit pouvoir attendre son tour.
+ATTENTE_DE_FOND_API_S = 3 * 60 * 60
 
-# --- Rapport expérimental (HORS défaut, derrière un drapeau) ---
-# Architecture « richer report » : extraction atomique
-# bornée en tokens → validation déterministe → classification fermée + veto →
-# structure bornée → rendu fidèle par unité → garde de contenance. RIEN de tout
-# cela ne s'exécute tant que ce drapeau est à 0 : le pipeline par défaut
-# (`core/report.make_report`) reste seul en vigueur, inchangé.
-EXPERIMENTAL_REPORT = getenv_compat("EXPERIMENTAL_REPORT", "0"
-) not in ("0", "false", "no")
-# Borne d'entrée par tranche d'extraction. 2000 = plus grande borne sûre sur
-# Qwen3-4B : aucune troncature, horodatages tous valides.
-EXPERIMENTAL_CHUNK_TOKENS = int(
-    getenv_compat("EXPERIMENTAL_CHUNK_TOKENS", "2000")
-)
-# Graine de reproductibilité pour TOUTES les étapes LLM du pipeline expérimental.
+# Graine des faits de réunion. Le nom de la variable garde le réglage des installations existantes.
 EXPERIMENTAL_SEED = int(
     getenv_compat("EXPERIMENTAL_SEED", "42")
 )
@@ -482,6 +488,7 @@ def load_env() -> None:
     après la première pose : un `.env` modifié ensuite demande un redémarrage.
     """
     global HF_TOKEN, MISTRAL_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY
+    global OVH_AI_ENDPOINTS_ACCESS_TOKEN, OVH_CHAT_MODEL
     global COMPATIBLE_BASE_URL, COMPATIBLE_MODEL, COMPATIBLE_API_KEY
     if not _poser_env(_fichier_env()):
         return
@@ -492,6 +499,8 @@ def load_env() -> None:
     # posée, et l'UI ne proposerait jamais le fournisseur.
     OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
     ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+    OVH_AI_ENDPOINTS_ACCESS_TOKEN = os.getenv("OVH_AI_ENDPOINTS_ACCESS_TOKEN", "")
+    OVH_CHAT_MODEL = os.getenv("OVH_CHAT_MODEL", "")
     COMPATIBLE_BASE_URL = os.getenv("COMPATIBLE_BASE_URL", "")
     COMPATIBLE_MODEL = os.getenv("COMPATIBLE_MODEL", "")
     COMPATIBLE_API_KEY = os.getenv("COMPATIBLE_API_KEY", "")

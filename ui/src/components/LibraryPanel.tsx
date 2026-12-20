@@ -1,23 +1,33 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { LibraryQuery, Meeting, Project } from '../api'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { RefObject } from 'react'
+import type { LibraryQuery, Meeting, Partage, Project } from '../api'
 import { archiveMeeting, getLanguages, getMeetings, moveMeeting, porteeDocument } from '../api'
 import { libelleProjet } from '../lib/libelleProjet'
-import { displayMeetingTitle, reunionDepuisApi, voisines } from '../lib/meetings'
+import { nomLangue } from '../lib/i18n'
+import { displayMeetingTitle, reunionDepuisApi, secondesReunion, voisines } from '../lib/meetings'
+import { debutSemaineLocale } from '../lib/dates'
 import { FilAriane } from './FilAriane'
 import { NavigationReunion } from './NavigationReunion'
 import { MeetingView } from './MeetingView'
+import { LigneReunion } from './LigneReunion'
+import { MenuBibliotheque } from './MenuBibliotheque'
+import { ProjetsListe } from './ProjetsPanel'
+import { LIBELLES_TRI, ReglagesListe } from './TriReunions'
+import type { TriReunions } from './TriReunions'
 import { Icon } from './Icon'
 import { useLatestRequest } from '../lib/latestRequest'
-import { Badge, Button, EmptyState, EtatEchec, Skeleton } from '../design/primitives'
+import { Button, EmptyState, EtatEchec, Skeleton } from '../design/primitives'
 import { derniereEcoute, useAudio } from '../audio/AudioProvider'
 import { useLang } from '../lib/langContext'
 import { useConfirmer } from '../design/Confirmation'
 import { phraseDErreur } from '../lib/erreurs'
 import { usePartage } from '../lib/partage'
+import { useTraitementsCourants } from '../lib/traitementsContext'
+import { etatAffiche } from '../lib/traitements'
+import { useRelanceVoix } from '../lib/useRelanceVoix'
 import { pluralKey } from '../lib/i18n'
-import type { Lang, Traduire } from '../lib/i18n'
-import { formaterJour } from '../lib/dates'
-import type { MessageKey } from '../lib/messages'
+import { typeReunionConnu, type TypeReunion } from '../lib/typesReunion'
+import { TypeProjet } from './TypeProjet'
 
 function mmss(total: number): string {
   const s = Math.floor(total % 60)
@@ -25,17 +35,14 @@ function mmss(total: number): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-const SORTS: { key: LibraryQuery['sort']; label: MessageKey }[] = [
-  { key: 'modified', label: 'library.sort.recent' },
-  { key: 'title', label: 'library.sort.title' },
-  { key: 'duration', label: 'library.sort.duration' },
-  { key: 'language', label: 'library.sort.language' },
-]
+const FILTRES_CR = ['all', 'without', 'with'] as const
+type FiltreCR = typeof FILTRES_CR[number]
 
 type LibProps = {
   reloadKey: number
   viewScope?: string
   projects?: Project[]
+  recus?: Partage[]
   onChanged?: () => void
   /** Bascule vers l'onglet Doublons — la comparaison n'appartient PAS à la navigation. */
   onVoirDoublons?: () => void
@@ -51,10 +58,15 @@ type LibProps = {
   /** Onglet de réunion imposé par l'URL, et son écho vers le parent. */
   meetingTab?: string | null
   onMeetingTabChange?: (onglet: string) => void
-  /** Ouvre un projet (galerie, fil d'Ariane) : le même chemin que le panneau des projets. */
+  /** Ouvre un projet depuis le menu ou le fil d’Ariane d’une réunion. */
   onSelectProject?: (id: string) => void
-  /** Nom du projet consulté, pour l'en-tête et le fil d'Ariane. */
+  onNouveauProjet?: () => void
+  boutonProjet?: RefObject<HTMLButtonElement | null>
+  /** Nom du projet consulté. */
   titre?: string
+  proprietaire?: string
+  typeProjet?: string | null
+  surChangerType?: (type: TypeReunion) => Promise<void>
   /**
    * Avec qui le projet consulté est partagé. `undefined` : on ne sait pas, ou le projet ne se
    * partage pas (réception, « tous mes projets », lecture seule) — la ligne n'est alors pas écrite.
@@ -64,35 +76,43 @@ type LibProps = {
   onPartager?: () => void
 }
 
-function formatDate(value: string, t: Traduire, lang: Lang): string {
-  return formaterJour(value, lang) ?? (value || t('common.unknownDate'))
-}
-
 export function LibraryPanel({
-  reloadKey, viewScope = '', projects = [], onChanged, onVoirDoublons, onTranscrire,
+  reloadKey, viewScope = '', projects = [], recus = [], onChanged, onVoirDoublons, onTranscrire,
   openDocumentName, onInitialMeetingOpened, openMeetingId, onMeetingChanged,
-  meetingTab, onMeetingTabChange, onSelectProject, titre, partageAvec, onPartager,
+  meetingTab, onMeetingTabChange, onSelectProject, onNouveauProjet, boutonProjet, titre, proprietaire,
+  typeProjet, surChangerType, partageAvec, onPartager,
 }: LibProps) {
   const { t, lang } = useLang()
   const confirmer = useConfirmer()
   // Lecture seule (partage reçu) : ni classer, ni archiver.
   const { lectureSeule } = usePartage()
+  const { liste: traitements, suivre } = useTraitementsCourants()
   const [meetings, setMeetings] = useState<Meeting[]>([])
   const [languages, setLanguages] = useState<string[]>([])
   const [q, setQ] = useState('')
-  const [dq, setDq] = useState('') // q débouncé
-  const [sort, setSort] = useState<LibraryQuery['sort']>('modified')
-  const [order, setOrder] = useState<'asc' | 'desc'>('desc')
+  const [tri, setTri] = useState<TriReunions>('recent')
   const [language, setLanguage] = useState('')
-  const [diarized, setDiarized] = useState(false)
-  const [profiled, setProfiled] = useState(false)
+  const [filtreCR, setFiltreCR] = useState<FiltreCR>('all')
   const [selected, setSelected] = useState<string | null>(openMeetingId ?? null)
+  const [redactionPour, setRedactionPour] = useState<string | null>(null)
+  const [menuListe, setMenuListe] = useState<'projets' | 'tri' | 'type' | null>(null)
+  const [typeApplique, setTypeApplique] = useState<{ type: TypeReunion; nombre?: number } | null>(null)
+  const basculerProjets = useCallback((ouvert: boolean) => {
+    setMenuListe((courant) => ouvert ? 'projets' : courant === 'projets' ? null : courant)
+  }, [])
+  const basculerTri = useCallback((ouvert: boolean) => {
+    setMenuListe((courant) => ouvert ? 'tri' : courant === 'tri' ? null : courant)
+  }, [])
+  const basculerType = useCallback((ouvert: boolean) => {
+    setMenuListe((courant) => ouvert ? 'type' : courant === 'type' ? null : courant)
+  }, [])
 
   // Toute ouverture ou fermeture remonte au parent, qui la sérialise dans
   // l'URL. Passer par une fonction unique plutôt que d'appeler `setSelected`
   // en cinq endroits : un seul de ces endroits oublié laisserait l'URL mentir.
   const choisir = useCallback((id: string | null) => {
     setSelected(id)
+    setRedactionPour(null)
     onMeetingChanged?.(id)
   }, [onMeetingChanged])
 
@@ -104,26 +124,50 @@ export function LibraryPanel({
   const [loading, setLoading] = useState(true)
   // `error` ne dit que l'échec d'une ACTION (déplacer, archiver) : la liste reste affichée.
   const [error, setError] = useState('')
-  const idListe = useId()   // relie chaque ligne à ses faits (date, durée, langue, locuteurs), lus avec leur libellé
   // L'échec d'une ACTION (déplacer, archiver) : un état à part, que le rechargement de la liste n'efface pas.
   const [erreurAction, setErreurAction] = useState('')
   // L'échec du CHARGEMENT remplace la liste : « vide » ne s'affiche que quand le chargement a abouti.
   const [echecChargement, setEchecChargement] = useState(false)
-  // Le nombre de réunions n'est affirmé qu'après une première réponse : avant, il est inconnu (pas « 0 »).
-  const [dejaCharge, setDejaCharge] = useState(false)
+  const requete = useMemo<LibraryQuery>(() => ({
+    sort: 'date', order: 'desc', viewScope,
+  }), [viewScope])
+  // La requête chargée permet de conserver ses lignes lors d'un rafraîchissement du même résultat.
+  const [requeteChargee, setRequeteChargee] = useState<LibraryQuery | null>(null)
   // L'échec qui SUIT le « Réessayer » de la personne reçoit le focus (le bouton se remonte) ; un autre ne le prend pas.
   const [apresReprise, setApresReprise] = useState(false)
   const [relance, setRelance] = useState(0)
+  const rechargerReunions = useCallback(() => setRelance((n) => n + 1), [])
+  const relanceVoixDe = useRelanceVoix(lectureSeule, rechargerReunions)
+  const rapportsVus = useRef(new Set<string>())
+  const redactions = useMemo(() => {
+    const parDocument = new Map<string, 'en_attente' | 'en_cours'>()
+    for (const traitement of traitements?.traitements ?? []) {
+      if (traitement.nature !== 'compte-rendu' || !traitement.document_id) continue
+      const etat = etatAffiche(traitement)
+      if (etat === 'en_cours' || (etat === 'en_attente' && !parDocument.has(traitement.document_id))) {
+        parDocument.set(traitement.document_id, etat)
+      }
+    }
+    return parDocument
+  }, [traitements])
+  useEffect(() => {
+    const nouveaux = (traitements?.traitements ?? []).filter((tr) =>
+      tr.nature === 'compte-rendu' && etatAffiche(tr) === 'termine' && !rapportsVus.current.has(tr.id))
+    if (!nouveaux.length) return
+    nouveaux.forEach((tr) => rapportsVus.current.add(tr.id))
+    rechargerReunions()
+  }, [traitements, rechargerReunions])
   const repriseDemandee = useRef(false)
   const reessayer = useCallback(() => { repriseDemandee.current = true; setRelance((n) => n + 1) }, [])
   const [actionMenu, setActionMenu] = useState<string | null>(null)
   const [beginMeetings, isCurrentMeetings, invalidateMeetings] = useLatestRequest()
-
-  // Débounce de la recherche
-  useEffect(() => {
-    const t = setTimeout(() => setDq(q), 250)
-    return () => clearTimeout(t)
-  }, [q])
+  const normaliserTitre = (texte: string) => texte.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase(lang)
+  const mot = normaliserTitre(q.trim())
+  const fichierAnnules = !lectureSeule && !language && filtreCR === 'all'
+    ? traitements?.traitements.filter((tr) => tr.etat_file === 'annule' && tr.nature === 'transcription'
+      && (viewScope === 'all' || tr.projet_id === (viewScope || projects.find((p) => p.kind === 'inbox')?.id))
+      && normaliserTitre(tr.titre).includes(mot)) ?? []
+    : []
 
   useEffect(() => { getLanguages().then(setLanguages).catch(() => {}) }, [reloadKey])
 
@@ -133,22 +177,16 @@ export function LibraryPanel({
     setEchecChargement(false)
     setApresReprise(repriseDemandee.current)
     repriseDemandee.current = false
-    getMeetings({
-      q: dq, sort, order, language, viewScope,
-      diarized: diarized || undefined, profiled: profiled || undefined,
-    })
+    getMeetings(requete)
       .then((r) => {
-        if (isCurrentMeetings(request)) { setMeetings(r); setError(''); setDejaCharge(true) }
+        if (isCurrentMeetings(request)) { setMeetings(r); setError(''); setRequeteChargee(requete) }
       })
       .catch(() => {
         if (isCurrentMeetings(request)) setEchecChargement(true)
       })
       .finally(() => { if (isCurrentMeetings(request)) setLoading(false) })
     return () => invalidateMeetings(request)
-  }, [
-    beginMeetings, diarized, dq, invalidateMeetings, isCurrentMeetings, language,
-    order, profiled, reloadKey, relance, sort, viewScope,
-  ])
+  }, [beginMeetings, invalidateMeetings, isCurrentMeetings, reloadKey, relance, requete])
 
   useEffect(() => {
     if (!actionMenu) return
@@ -192,9 +230,49 @@ export function LibraryPanel({
 
   // Une ligne = une RÉUNION, pas un document. La clé stable est `meeting_id` ;
   // le nom du média reste un simple libellé humain.
-  const reunions = useMemo(() => meetings.map(reunionDepuisApi), [meetings])
-  const count = reunions.length
-  const projetsGalerie = useMemo(() => projects.filter((p) => p.id), [projects])
+  const reunions = useMemo(() => {
+    const lignes = meetings.map(reunionDepuisApi)
+    if (tri === 'titre') return lignes.sort((a, b) =>
+      displayMeetingTitle(a.titre, a.source).localeCompare(displayMeetingTitle(b.titre, b.source), lang))
+    if (tri === 'duree') return lignes.sort((a, b) => (secondesReunion(b.duree) ?? -1) - (secondesReunion(a.duree) ?? -1))
+    const sens = tri === 'ancien' ? 1 : -1
+    const instant = (date?: string | null) => Date.parse(date ?? '') || 0
+    return lignes.sort((a, b) => {
+      if (!a.date || !b.date) return Number(!a.date) - Number(!b.date)
+      const jours = a.date.slice(0, 10).localeCompare(b.date.slice(0, 10))
+      return sens * (jours || instant(a.genereLe) - instant(b.genereLe))
+    })
+  }, [meetings, tri, lang])
+  const cherchees = reunions.filter((reunion) =>
+    (!language || reunion.langue === language) &&
+    (!mot || normaliserTitre(displayMeetingTitle(reunion.titre, reunion.source)).includes(mot)))
+  const visibles = filtreCR === 'all' ? cherchees : cherchees.filter((reunion) =>
+    (reunion.comptesRendus.length > 0) === (filtreCR === 'with'))
+  const count = visibles.length
+  const nAvec = cherchees.filter((reunion) => reunion.comptesRendus.length > 0).length
+  const nombreRapportsProjet = requeteChargee === requete && !echecChargement
+    ? reunions.filter((reunion) => reunion.comptesRendus.length > 0).length : undefined
+  const nombres = { all: cherchees.length, without: cherchees.length - nAvec, with: nAvec }
+  const lignes = visibles.map((meeting) => {
+    const etats = meeting.transcripts.map((transcript) => transcript.id && redactions.get(transcript.id))
+    const redaction = etats.includes('en_cours') ? 'en_cours' : etats.includes('en_attente') ? 'en_attente' : undefined
+    const relance = relanceVoixDe(meeting)
+    return { meeting, redaction, relance, active: redaction === 'en_cours' || relance.attente === 'en_cours' } as const
+  })
+  const enCours = lignes.filter((ligne) => ligne.active)
+  const autres = lignes.filter((ligne) => !ligne.active)
+  const lundi = debutSemaineLocale(new Date())
+  const groupesDate = [
+    { titre: 'library.group.week', lignes: autres.filter(({ meeting }) => meeting.date.slice(0, 10) >= lundi) },
+    { titre: 'library.group.earlier', lignes: autres.filter(({ meeting }) => meeting.date.slice(0, 10) < lundi) },
+  ] as const
+  const groupes = [
+    { titre: 'library.group.active' as const, lignes: enCours },
+    ...(tri === 'recent' ? groupesDate : tri === 'ancien' ? [...groupesDate].reverse() : [{ titre: null, lignes: autres }]),
+  ]
+  const afficherChargement = loading && (
+    requeteChargee !== requete || apresReprise || (count === 0 && fichierAnnules.length === 0)
+  )
 
   const audio = useAudio()
   // Accueil « reprendre » : le dernier document écouté, s'il vit dans une
@@ -229,9 +307,9 @@ export function LibraryPanel({
     onInitialMeetingOpened?.()
   }, [loading, openDocumentName, onInitialMeetingOpened, reunions, choisir])
 
-  const filtresActifs = Boolean(dq || language || diarized || profiled)
+  const filtresActifs = Boolean(mot || language || filtreCR !== 'all')
   function reinitialiser() {
-    setQ(''); setDq(''); setLanguage(''); setDiarized(false); setProfiled(false)
+    setQ(''); setLanguage(''); setFiltreCR('all'); setTri('recent')
   }
 
   const ouverte = selected ? reunions.find((m) => m.cle === selected) : undefined
@@ -243,6 +321,8 @@ export function LibraryPanel({
     const { precedente, suivante } = voisines(reunions, ouverte.cle)
     const voisine = (r?: typeof precedente) => r && { cle: r.cle, titre: displayMeetingTitle(r.titre, r.source) }
     return <MeetingView key={ouverte.cle} reunion={ouverte} onBack={() => choisir(null)}
+                        typeProjet={projetDeLaReunion?.genre}
+                        relanceVoix={relanceVoixDe(ouverte)}
                         initialTab={meetingTab} onTabChange={onMeetingTabChange}
                         onVoirDoublons={onVoirDoublons} onChanged={onChanged}
                         ariane={
@@ -260,34 +340,12 @@ export function LibraryPanel({
   }
 
   return (
-    <section className="card library-card">
-      <FilAriane
-        projet={titre && viewScope !== 'all' && viewScope !== 'shared' ? { id: viewScope, nom: titre } : undefined}
-        surBibliotheque={() => onSelectProject?.('all')}
-        surProjet={() => onSelectProject?.(viewScope)} />
+    <section className="library-card">
       <div className="library-heading">
-        <div>
-          <h1>{titre ?? t('library.title')}</h1>
-          <p className="muted small">
-            {/* Un chargement qui a échoué ne dit pas « 0 réunion » : le nombre est inconnu. */}
-            {!echecChargement && dejaCharge && t(pluralKey('library.count', count, lang), { n: count })}
-            {lectureSeule && <> · {t('nav.project.readOnly')}</>}
-            {partageAvec && <> · {partageAvec.length > 0
-              ? t('nav.project.sharedWith', { noms: partageAvec.join(', ') })
-              : t('nav.project.sharedNobody')}</>}
-          </p>
-        </div>
-        <div className="library-heading-actions">
-          {onPartager && (
-            <button type="button" className="btn" onClick={onPartager}>{t('share.button')}</button>
-          )}
-          <button type="button" className="btn" onClick={() => onChanged?.()}>
-            <Icon name="refresh" /> {t('nav.refresh')}
-          </button>
-          <input className="search library-search" type="search" aria-label={t('library.filter.aria')}
-                 placeholder={t('library.filter.placeholder')} value={q}
-                 onChange={(e) => setQ(e.target.value)} />
-        </div>
+        <h1>{t('library.title')}</h1>
+        {!echecChargement && requeteChargee && (
+          <p className="muted small">{t(pluralKey('library.count', count, lang), { n: count })}</p>
+        )}
       </div>
 
       {error && <p className="error"><Icon name="error" /> {error}</p>}
@@ -311,63 +369,98 @@ export function LibraryPanel({
         )
       })()}
 
-      {/* Galerie de projets : n'apparaît qu'en vue globale et sans filtre, comme
-          un accueil premium. Le clic ouvre le projet via la même logique que le
-          sélecteur de portée. En dessous, la liste triée par récence tient lieu
-          de « contenus récents ». */}
-      {viewScope === 'all' && !filtresActifs && onSelectProject && projetsGalerie.length > 1 && (
-        <section className="project-gallery" aria-label={t('library.gallery.aria')}>
-          <h3 className="gallery-title">{t('library.gallery.title')}</h3>
-          <div className="gallery-grid">
-            {projetsGalerie.map((projet) => (
-              <button key={projet.id} type="button"
-                      className={`project-card ${projet.kind === 'inbox' ? 'inbox' : ''}`}
-                      onClick={() => onSelectProject(projet.id!)}>
-                <span className="project-card-glyph"><Icon name="folder" /></span>
-                <span className="project-card-body">
-                  <span className="project-card-name">{libelleProjet(projet.name, t, projet.kind)}</span>
-                  <span className="project-card-count">
-                    {t(pluralKey('library.project.count', projet.count, lang), { n: projet.count })}
-                  </span>
-                </span>
+      <div className="library-tools">
+        <div className="library-filtres">
+          <div className="seg" role="group" aria-label={t('library.filter.reports')}>
+            {FILTRES_CR.map((filtre) => (
+              <button key={filtre} type="button" className={`seg-btn ${filtre === filtreCR ? 'on' : ''}`}
+                      aria-label={t(`library.report.${filtre}`)} aria-pressed={filtre === filtreCR}
+                      aria-description={requeteChargee === requete && !echecChargement
+                        ? t(pluralKey('library.count', nombres[filtre], lang), { n: nombres[filtre] }) : undefined}
+                      onClick={() => { setFiltreCR(filtre); setRedactionPour(null) }}>
+                {filtre === 'with'
+                  ? <><span className="library-avec-court">{t('library.report.withShort')}</span><span className="library-avec-long">{t('library.report.with')}</span></>
+                  : t(`library.report.${filtre}`)}
+                {requeteChargee === requete && !echecChargement && <span className="library-filter-count" aria-hidden="true">{nombres[filtre]}</span>}
               </button>
             ))}
           </div>
-          {count > 0 && <h3 className="gallery-title recent-title">{t('library.gallery.recent')}</h3>}
-        </section>
-      )}
-
-      <div className="library-tools">
-        <div className="toolbar">
-          <div className="seg" role="group" aria-label={t('library.sort.aria')}>
-            {SORTS.map((s) => (
-              <button key={s.key} type="button"
-                      className={`seg-btn ${sort === s.key ? 'on' : ''}`} aria-pressed={sort === s.key}
-                      onClick={() => setSort(s.key)}>{t(s.label)}</button>
-            ))}
-            <button type="button" className="seg-btn icon" title={t('library.order.invert')}
-                    aria-label={t('library.order.aria', { sens: order === 'asc' ? t('library.order.asc') : t('library.order.desc') })}
-                    onClick={() => setOrder((o) => (o === 'asc' ? 'desc' : 'asc'))}>
-              {order === 'asc' ? '↑' : '↓'}
-            </button>
-          </div>
-          <div className="filters">
-            <button type="button" className={`chip sm ${diarized ? 'on' : ''}`} aria-pressed={diarized}
-                    onClick={() => setDiarized((v) => !v)}><Icon name="users" /> {t('library.filter.diarized')}</button>
-            <button type="button" className={`chip sm ${profiled ? 'on' : ''}`} aria-pressed={profiled}
-                    onClick={() => setProfiled((v) => !v)}><Icon name="sparkles" /> {t('library.filter.profiled')}</button>
-            {languages.length > 1 && (
-              <select className="mini-select" aria-label={t('library.filter.language.aria')} value={language}
-                      onChange={(e) => setLanguage(e.target.value)}>
-                <option value="">{t('library.filter.allLanguages')}</option>
-                {languages.map((l) => <option key={l} value={l}>{l.toUpperCase()}</option>)}
-              </select>
+          <div className="library-filtres-projet">
+            {onSelectProject && (
+              <MenuBibliotheque titre={t('nav.group.projects')} libelle={titre ?? t('scope.allMine')}
+                ouvert={menuListe === 'projets'} surBasculer={basculerProjets} bouton={boutonProjet}
+                enfantsBouton={<><Icon name="folder" /><span>{titre ?? t('scope.allMine')}</span><Icon name="chevron-down" /></>}
+                enfants={(fermer) => (
+                  <nav className="projets-nav menu-bibliotheque-corps" aria-label={t('nav.panel.aria')}>
+                    <ProjetsListe projets={projects} recus={recus} consulte={viewScope} dansMenu
+                      surConsulter={(cible) => {
+                        fermer()
+                        onSelectProject(cible)
+                      }}
+                      surNouveau={() => { fermer(); onNouveauProjet?.() }} />
+                  </nav>
+                )} />
             )}
+            {titre && typeReunionConnu(typeProjet) && (
+              <TypeProjet projet={titre} type={typeProjet} nombreRapports={nombreRapportsProjet}
+                ouvert={menuListe === 'type'} surBasculer={basculerType}
+                surAppliquer={lectureSeule ? undefined : surChangerType}
+                surApplique={(type) => setTypeApplique({ type, nombre: nombreRapportsProjet })} />
+            )}
+            {onPartager && (
+              <button type="button" className="icon-action library-partage" aria-label={t('share.button')}
+                      title={t('share.button')} onClick={onPartager}><Icon name="share" /></button>
+            )}
+            {!!partageAvec?.length && <span className="small muted">{t('library.project.with', { noms: partageAvec.join(', ') })}</span>}
+            {proprietaire && <span className="small muted">{t('library.project.from', { nom: proprietaire })}</span>}
+            {lectureSeule && <span className="library-lecture-seule small"><Icon name="read-only" /> {t('nav.project.readOnly')}</span>}
           </div>
+          <MenuBibliotheque titre={t('library.sort.filter')} libelle={t('library.sort.filter')}
+            ouvert={menuListe === 'tri'} surBasculer={basculerTri} actif={tri !== 'recent' || !!language || !!mot}
+            enfantsBouton={<Icon name="sort" />}
+            enfants={(fermer) => <ReglagesListe mot={q} surMot={setQ} tri={tri} surTri={setTri}
+              langues={languages} langue={language} surLangue={setLanguage}
+              actualiser={onChanged && (() => { fermer(); onChanged() })} />} />
         </div>
+        {(tri !== 'recent' || language || mot) && (
+          <div className="library-jetons">
+            {[
+              { cle: 'tri', texte: tri !== 'recent' ? t(LIBELLES_TRI[tri]) : '', retirer: () => setTri('recent') },
+              { cle: 'langue', texte: language ? nomLangue(language, lang) : '', retirer: () => setLanguage('') },
+              { cle: 'mot', texte: mot ? t('text.quote', { texte: q.trim() }) : '', retirer: () => setQ('') },
+            ].filter(({ texte }) => texte).map(({ cle, texte, retirer }) => (
+              <button type="button" key={cle} className="chip" aria-label={t('library.filter.remove', { filtre: texte })}
+                      onClick={retirer}>{texte}<Icon name="close" /></button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {loading ? (
+      {typeApplique && (
+        <div className="type-projet-notice">
+          <div role="status">
+            <strong>{t('project.type.changed', { type: t(`project.type.name.${typeApplique.type}`) })}</strong>{' '}
+            {typeApplique.nombre
+              ? t(pluralKey('project.type.notice', typeApplique.nombre, lang), { n: typeApplique.nombre })
+              : t('project.type.notice.zero')}
+          </div>
+          <button type="button" className="icon-action" aria-label={t('regenerer.close')}
+                  onClick={() => setTypeApplique(null)}><Icon name="close" /></button>
+        </div>
+      )}
+
+      {!afficherChargement && !echecChargement && fichierAnnules.length > 0 && (
+        <ul className="meeting-list" aria-label={t('traitements.state.cancelled')}>
+          {fichierAnnules.map((tr) => (
+            <li className="meeting-row traitement-fichier-annule" key={tr.id}>
+              <strong className="meeting-title">{tr.titre}</strong>
+              <p>{t('traitements.cancelled.message')} {t('traitements.file.kept')}</p>
+              <button type="button" className="btn" onClick={suivre}>{t('traitements.confirm.follow')}</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {afficherChargement ? (
         <ul className="meeting-list" aria-label={t('library.loading.aria')}>
           {[0, 1, 2, 3].map((item) => (
             <li key={item} className="meeting-row skeleton-row" aria-hidden="true">
@@ -381,6 +474,7 @@ export function LibraryPanel({
         : echecChargement ? (
           <EtatEchec onRetry={reessayer} focusRetry={apresReprise}>{t('library.loadFailed')}</EtatEchec>
         )
+        : count === 0 && fichierAnnules.length > 0 ? null
         : count === 0 ? (
           // NN/g : un état vide doit dire ce qui POURRAIT s'afficher et donner
           // un chemin d'action. Deux cas distincts, deux issues différentes.
@@ -398,101 +492,31 @@ export function LibraryPanel({
         )
         : (
         <ul className="meeting-list">
-          {reunions.map((meeting, rang) => {
-            const project = projects.find((candidate) => candidate.id === meeting.retenu.project_id)
-            const isInbox = project?.kind === 'inbox'
-            const hasDestinations = projects.some((candidate) => candidate.id && candidate.id !== meeting.retenu.project_id)
-            const menuOpen = actionMenu === meeting.cle
-            const title = displayMeetingTitle(meeting.titre, meeting.source)
+          {groupes.flatMap((groupe) => [
+            groupe.titre && groupe.lignes.length > 0 && (
+              <li key={groupe.titre} className="library-periode" role="presentation"><h2>{t(groupe.titre)}</h2></li>
+            ),
+            ...groupe.lignes.map(({ meeting, redaction, relance }) => {
             const portee = porteeDocument(meeting.retenu.project_id)
+            const menuOuvert = actionMenu === meeting.cle
             return (
-            <li key={meeting.cle} className={`meeting-row ${menuOpen ? 'menu-open' : ''}`}>
-              <div className={`meeting-summary ${viewScope === 'all' || viewScope === 'shared' ? 'avec-projet' : ''}`} role="button" tabIndex={0}
-                   aria-label={t('library.open.aria', { titre: title })} aria-describedby={`${idListe}-faits-${rang}`}
-                   onClick={() => choisir(meeting.cle)}
-                   onKeyDown={(event) => {
-                     if (event.key === 'Enter' || event.key === ' ') {
-                       event.preventDefault(); choisir(meeting.cle)
-                     }
-                   }}>
-                <div className="meeting-identity">
-                  <strong className="meeting-title">{title}</strong>
-                  <span className="meeting-source">{meeting.source || t('library.row.sourceNone')}</span>
-                </div>
-
-                <div className="meeting-facts" id={`${idListe}-faits-${rang}`}>
-                  <span><span className="sr-only">{t('library.row.date.aria')} : </span>{formatDate(meeting.date, t, lang)}</span>
-                  <span><span className="sr-only">{t('library.row.duration.aria')} : </span><Icon name="clock" /> {meeting.duree || '—'}</span>
-                  <span className="meeting-language"><span className="sr-only">{t('library.row.language.aria')} : </span>{meeting.langue?.toUpperCase() || '—'}</span>
-                  <span><span className="sr-only">{t('library.row.speakers.aria')} : </span><Icon name="users" /> {meeting.nSpeakers ?? '—'}</span>
-                  {/* Un seul projet affiché : la colonne répéterait le projet consulté. */}
-                  {(viewScope === 'all' || viewScope === 'shared') && (
-                    <span className="meeting-project"><span className="sr-only">{t('library.row.project.aria')} : </span><Icon name="folder" /> {libelleProjet(meeting.projet || t('common.unclassified'), t)}</span>
-                  )}
-                </div>
-
-                <div className="meeting-status">
-                  <Badge tone="neutral">
-                    {meeting.transcripts.length > 1 ? t('library.badge.versions', { n: meeting.transcripts.length }) : t('library.badge.oneTranscript')}
-                  </Badge>
-                  <Badge tone={meeting.comptesRendus.length ? 'llm' : 'neutral'}>
-                    {meeting.comptesRendus.length
-                      ? t(pluralKey('library.badge.reports', meeting.comptesRendus.length, lang), { n: meeting.comptesRendus.length })
-                      : t('library.badge.noReport')}
-                  </Badge>
-                  {meeting.avertissements > 0 && (
-                    <span className="quality-reserve"
-                          title={t('library.reserve.aria', { n: meeting.avertissements })}>
-                      <Icon name="alert" /> {meeting.avertissements}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {!lectureSeule && <div className="meeting-actions" onClick={(event) => event.stopPropagation()}>
-                {isInbox && hasDestinations && (
-                  <button type="button" className="btn accent sm classify-button"
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            setActionMenu(menuOpen ? null : meeting.cle)
-                          }}>
-                    {t('library.classify')}
-                  </button>
-                )}
-                <button type="button" className="icon-action"
-                        aria-label={t('library.actions.aria', { titre: title })} aria-expanded={menuOpen}
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          setActionMenu(menuOpen ? null : meeting.cle)
-                        }}>
-                  <Icon name="more" />
-                </button>
-                {menuOpen && (
-                  <div className="meeting-action-menu" role="group"
-                       aria-label={t('library.actions.aria', { titre: title })}
-                       onClick={(event) => event.stopPropagation()}>
-                    {projects.length > 0 && (
-                      <label>
-                        <span>{t('library.menu.projectLabel')}</span>
-                        <select className="mini-select" aria-label={t('library.menu.classify.aria', { titre: title })}
-                                value={meeting.retenu.project_id ?? ''}
-                                onChange={(event) => move(meeting.cle, event.target.value, portee)}>
-                          {projects.filter((candidate) => candidate.id).map((candidate) => (
-                            <option key={candidate.id!} value={candidate.id!}>{libelleProjet(candidate.name, t, candidate.kind)}</option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                    <button type="button" className="menu-danger"
-                            onClick={() => remove(meeting.cle, title, portee)}>
-                      <Icon name="archive" /> {t('library.menu.archive')}
-                    </button>
-                  </div>
-                )}
-              </div>}
-            </li>
+              <LigneReunion key={meeting.cle} reunion={meeting} portee={viewScope}
+                           projets={projects} lectureSeule={lectureSeule} menuOuvert={menuOuvert}
+                           panneauOuvert={redactionPour === meeting.cle}
+                           relance={relance} redaction={redaction}
+                           ouvrir={() => choisir(meeting.cle)}
+                           basculerRedaction={() => {
+                             setActionMenu(null)
+                             setRedactionPour((precedent) => precedent === meeting.cle ? null : meeting.cle)
+                           }}
+                           fermerRedaction={() => setRedactionPour(null)}
+                           basculerMenu={() => { setRedactionPour(null); setActionMenu(menuOuvert ? null : meeting.cle) }}
+                           fermerMenu={() => setActionMenu(null)}
+                           classer={(projet) => { void move(meeting.cle, projet, portee) }}
+                           archiver={(titre) => { void remove(meeting.cle, titre, portee) }} />
             )
-          })}
+            }),
+          ])}
         </ul>
       )}
     </section>

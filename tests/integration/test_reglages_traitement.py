@@ -1,4 +1,4 @@
-"""Les réglages du traitement retenus PAR COMPTE : `GET` et `PUT /api/compte/reglages-traitement`.
+"""Les réglages du traitement retenus PAR COMPTE : `GET`, `PUT` et `PATCH /api/compte/reglages-traitement`.
 
 Session seulement (un jeton d'appareil n'ouvre pas cette route), étanches entre comptes, vocabulaire fermé refusé à l'écriture,
 migration d'une ancienne `auth.db`. Les clés retenues vivent dans UNE constante (`auth.CLES_RETENUES`) : ni plus, ni moins. La sensibilité n'est retenue que si elle est
@@ -21,8 +21,10 @@ pytestmark = [pytest.mark.integration, pytest.mark.sans_session]
 
 MOT_DE_PASSE = "un mot de passe solide"
 URL = "/api/compte/reglages-traitement"
+SERVICES = "/api/compte/services"
 REGLAGES = {"fournisseur": "groq", "langue": "fr",
             "resultats": {"compte_rendu": True, "titre_resume": True, "locuteurs": False}}
+TRANSCRIPTION = {"langue": "en", "locuteurs": True}
 
 
 @pytest.fixture
@@ -58,19 +60,97 @@ def test_ecrire_puis_lire_rend_les_memes_reglages_et_une_seconde_ecriture_rempla
     assert alice.get(URL).json() == {"reglages": autres}
 
 
+@pytest.mark.parametrize(("anciens_locuteurs", "options", "locuteurs"), [
+    (False, {}, False), (True, {}, True), (False, {"locuteurs": True}, True),
+])
+def test_retenir_la_transcription_garde_le_fournisseur_de_redaction_courant(
+    comptes, anciens_locuteurs, options, locuteurs,
+) -> None:
+    alice = connecte("alice")
+    autre_session = connecte("alice")
+    assert alice.put(URL, json=REGLAGES).status_code == 200
+    assert alice.get(URL).json()["reglages"]["fournisseur"] == "groq"
+    assert autre_session.put(URL, json={
+        **REGLAGES, "fournisseur": "mistral",
+        "resultats": {**REGLAGES["resultats"], "locuteurs": anciens_locuteurs},
+    }).status_code == 200
+
+    reponse = alice.patch(URL, json={"langue": "en", **options})
+
+    attendus = {"fournisseur": "mistral", "langue": "en", "resultats": {**REGLAGES["resultats"], "locuteurs": locuteurs}}
+    assert reponse.status_code == 200, reponse.text
+    assert reponse.json() == {"reglages": attendus}
+    assert autre_session.get(URL).json() == {"reglages": attendus}
+
+
 def test_un_compte_ne_voit_ni_ne_change_les_reglages_d_un_autre(comptes) -> None:
     alice, bruno = connecte("alice"), connecte("bruno")
     alice.put(URL, json=REGLAGES)
     assert bruno.get(URL).json() == {"reglages": None}
     autres = {**REGLAGES, "fournisseur": "mlx"}
     assert bruno.put(URL, json=autres).json() == {"reglages": autres}
+    propres = {**autres, "langue": "en", "resultats": {**autres["resultats"], "locuteurs": True}}
+    assert bruno.patch(URL, json=TRANSCRIPTION).json() == {"reglages": propres}
     assert alice.get(URL).json() == {"reglages": REGLAGES}
+
+
+def test_les_services_sont_independants_des_reglages_du_depot(comptes) -> None:
+    alice = connecte("alice")
+    assert alice.put(URL, json=REGLAGES).status_code == 200
+    ancien = alice.get(SERVICES).json()
+    assert (ancien["transcription"], ancien["assistant"], ancien["compte_rendu"]) == ("cohere", "local", "groq")
+
+    assert alice.patch(SERVICES, json={"assistant": "mistral"}).status_code == 200
+    assert alice.patch(SERVICES, json={"transcription": "mistral"}).status_code == 200
+    assert alice.patch(SERVICES, json={"compte_rendu": "openai"}).status_code == 200
+    retenu = alice.get(URL).json()["reglages"]
+    assert retenu == {**REGLAGES, "fournisseur": "openai"}
+
+    assert alice.patch(URL, json={"langue": "en", "sensibilite": "confidential"}).status_code == 200
+    services = alice.get(SERVICES).json()
+    assert (services["transcription"], services["assistant"], services["compte_rendu"]) == ("mistral", "mistral", "openai")
+    assert alice.get(URL).json()["reglages"] == {**retenu, "langue": "en", "sensibilite": "confidential"}
+    assert alice.put(URL, json=REGLAGES).status_code == 200
+    services = alice.get(SERVICES).json()
+    assert (services["transcription"], services["assistant"], services["compte_rendu"]) == ("mistral", "mistral", "groq")
+    autre = connecte("bruno").get(SERVICES).json()
+    assert (autre["transcription"], autre["assistant"]) == ("cohere", "local")
+
+
+def test_cohere_est_une_option_locale_du_compte(comptes) -> None:
+    alice = connecte("alice")
+    assert alice.patch(SERVICES, json={"transcription": "cohere"}).status_code == 200
+    retenu = connecte("alice").get(SERVICES, params={"sensitivity_level": "ultra_confidential"}).json()
+    assert (retenu["transcription"], retenu["transcription_effective"]) == ("cohere", "cohere")
+    assert connecte("bruno").get(SERVICES).json()["transcription_effective"] == "cohere"
+    assert alice.patch(SERVICES, json={"transcription": "whisper"}).json()["transcription_effective"] == "whisper"
+
+
+@pytest.mark.parametrize("corps", [
+    {"assistant": "inconnu"}, {"transcription": "openai"}, {"assistant": None},
+    {"compte_rendu": "cloud"}, {"identifiant": "bruno", "assistant": "mistral"},
+])
+def test_les_services_refusent_toute_valeur_hors_vocabulaire(comptes, corps) -> None:
+    alice = connecte("alice")
+    assert alice.patch(SERVICES, json=corps).status_code == 422
+    assert alice.get(SERVICES).json()["assistant"] == "local"
+
+
+def test_les_services_restent_reserves_a_la_session(comptes) -> None:
+    alice = connecte("alice")
+    secret = alice.post("/api/jetons", json={"nom": "Mac de test"}).json()["secret"]
+    compagnon = TestClient(api_main.app, headers={"Authorization": f"Bearer {secret}"})
+    assert compagnon.get(SERVICES).status_code in (401, 403)
+    assert compagnon.patch(SERVICES, json={"assistant": "mistral"}).status_code in (401, 403)
+    assert alice.get(SERVICES).json()["assistant"] == "local"
 
 
 def test_aucun_champ_ne_designe_un_autre_compte(comptes) -> None:
     """Un `identifiant` dans le corps est REFUSÉ, pas ignoré (comme pour `cloud-ultra`)."""
-    reponse = connecte("alice").put(URL, json={**REGLAGES, "identifiant": "bruno"})
-    assert reponse.status_code == 422
+    alice = connecte("alice")
+    assert alice.put(URL, json={**REGLAGES, "identifiant": "bruno"}).status_code == 422
+    assert alice.patch(URL, json={**TRANSCRIPTION, "identifiant": "bruno"}).status_code == 422
+    assert alice.get(URL).json() == {"reglages": None}
 
 
 def test_un_jeton_d_appareil_n_ouvre_pas_la_route(comptes) -> None:
@@ -79,13 +159,15 @@ def test_un_jeton_d_appareil_n_ouvre_pas_la_route(comptes) -> None:
     compagnon = TestClient(api_main.app, headers={"Authorization": f"Bearer {secret}"})
     assert compagnon.get(URL).status_code in (401, 403)
     assert compagnon.put(URL, json=REGLAGES).status_code in (401, 403)
-    assert ("GET", URL) not in api_main.ROUTES_DU_COMPAGNON and ("PUT", URL) not in api_main.ROUTES_DU_COMPAGNON
+    assert compagnon.patch(URL, json=TRANSCRIPTION).status_code in (401, 403)
+    assert all((methode, URL) not in api_main.ROUTES_DU_COMPAGNON for methode in ("GET", "PUT", "PATCH"))
 
 
 def test_sans_session_la_route_est_refusee(comptes) -> None:
     anonyme = TestClient(api_main.app)
     assert anonyme.get(URL).status_code == 401
     assert anonyme.put(URL, json=REGLAGES).status_code == 401
+    assert anonyme.patch(URL, json=TRANSCRIPTION).status_code == 401
 
 
 @pytest.mark.parametrize("corps", [

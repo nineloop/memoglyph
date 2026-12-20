@@ -30,8 +30,12 @@ thread rend l'imbrication sans effet — seule l'entrée la plus externe compte.
 
 from __future__ import annotations
 
+import logging
 import threading
+import time
 from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Callable, Iterator, Optional
 
 from . import messages
@@ -42,7 +46,18 @@ class ResourcesBusy(RuntimeError):
     """Aucun jeton disponible dans le délai imparti."""
 
 
-_SEM = threading.BoundedSemaphore(max(1, MAX_HEAVY_TASKS))
+@dataclass(frozen=True)
+class _Occupation:
+    label: str
+    demande: str
+    depuis: str
+
+
+_JOURNAL = logging.getLogger(__name__)
+_PLACES = max(1, MAX_HEAVY_TASKS)
+_SEM = threading.BoundedSemaphore(_PLACES)
+_verrou_occupations = threading.Lock()
+_occupations: dict[int, _Occupation] = {}
 _local = threading.local()
 
 
@@ -50,10 +65,26 @@ def _depth() -> int:
     return getattr(_local, "depth", 0)
 
 
+def labels_des_titulaires() -> tuple[str, ...]:
+    """Les libellés des titulaires actuels, du plus ancien au plus récent."""
+    with _verrou_occupations:
+        return tuple(occupation.label for occupation in _occupations.values())
+
+
+def _essayer(places: int) -> bool:
+    for prise in range(places):
+        if not _SEM.acquire(blocking=False):
+            for _ in range(prise):
+                _SEM.release()
+            return False
+    return True
+
+
 @contextmanager
 def heavy(*, wait: float = 0.0, label: str = "traitement",
           on_wait: Optional[Callable[[], None]] = None,
-          on_acquired: Optional[Callable[[], None]] = None) -> Iterator[None]:
+          on_acquired: Optional[Callable[[], None]] = None,
+          job_id: Optional[str] = None, exclusif: bool = False) -> Iterator[None]:
     """Réserve un créneau de calcul lourd (STT, diarisation, LLM).
 
     `wait` : secondes d'attente avant d'abandonner. `0` = échoue immédiatement si
@@ -67,6 +98,9 @@ def heavy(*, wait: float = 0.0, label: str = "traitement",
     (`wait > 0`), AVANT de bloquer : c'est ce qui rend l'attente visible (« en attente »).
     `on_acquired` : appelé après l'obtention du créneau. Aucun des deux ne l'est en cas de
     réentrance (déjà détenu par ce thread). Sans rappels, le comportement est celui d'avant.
+    `job_id` : identifiant du job API, utilisé seulement dans le journal.
+    `exclusif` : prise immédiate de tous les jetons. Le travailleur SQLite l'utilise
+    pour qu'aucune inférence interactive ne chevauche ses traitements.
     """
     if _depth() > 0:  # déjà détenu par ce thread : imbrication sans effet
         _local.depth += 1
@@ -76,27 +110,48 @@ def heavy(*, wait: float = 0.0, label: str = "traitement",
             _local.depth -= 1
         return
 
-    acquired = _SEM.acquire(blocking=False)
-    if not acquired and wait > 0:
+    fil = threading.get_ident()
+    places = _PLACES if exclusif else 1
+    demande = f"{label} (job {job_id})" if job_id else f"{label} (fil {fil})"
+
+    def prendre() -> _Occupation:
+        occupation = _Occupation(label, demande, datetime.now().astimezone().isoformat(timespec="seconds"))
+        _occupations[fil] = occupation
+        return occupation
+
+    with _verrou_occupations:
+        occupation = prendre() if _essayer(places) else None
+        titulaires = tuple(_occupations.values()) if occupation is None else ()
+
+    if occupation is None and wait > 0 and not exclusif:
+        limite = time.monotonic() + wait
         if on_wait is not None:
             on_wait()
-        acquired = _SEM.acquire(timeout=wait)
-    if not acquired:
+        _JOURNAL.info("attente du créneau par %s (délai %g s) · titulaire : %s", demande, wait,
+                      ", ".join(f"{o.demande} depuis {o.depuis}" for o in titulaires) or "en cours d'attribution")
+        reste = limite - time.monotonic()
+        if reste > 0 and _SEM.acquire(timeout=reste):
+            with _verrou_occupations:
+                occupation = prendre()
+        if occupation is None:
+            _JOURNAL.warning("délai du créneau dépassé pour %s (%g s)", demande, wait)
+
+    if occupation is None:
         # Le code porte la cause jusqu'à l'interface (`job.error_code`) ; le texte reste celui d'avant.
         raise ResourcesBusy(messages.trop_d_attente(label))
     _local.depth = 1
-    if on_acquired is not None:
-        try:
-            on_acquired()
-        except BaseException:
-            _local.depth = 0
-            _SEM.release()
-            raise
     try:
+        _JOURNAL.info("créneau pris par %s depuis %s", demande, occupation.depuis)
+        if on_acquired is not None:
+            on_acquired()
         yield
     finally:
         _local.depth = 0
-        _SEM.release()
+        with _verrou_occupations:
+            del _occupations[fil]
+            for _ in range(places):
+                _SEM.release()
+        _JOURNAL.info("créneau libéré par %s (pris depuis %s)", demande, occupation.depuis)
 
 
 def busy() -> bool:

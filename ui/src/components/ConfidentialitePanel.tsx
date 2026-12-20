@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { Icon } from './Icon'
 import { createPortal } from 'react-dom'
 
 import { getCloudUltra, getConfig, setCloudUltra, type ReglageCloudUltra } from '../api'
@@ -126,7 +127,7 @@ export function BoutonConfidentialite() {
   return (
     <>
       <button type="button" className="chip auth-logout" onClick={() => setOuvert(true)}>
-        {t('privacy.open')}
+        <Icon name="privacy" /> {t('privacy.open')}
       </button>
       {/* Rendu dans `document.body`, comme « Appareils » : la barre du haut crée
           un contexte d'empilement qui piégerait un calque en position fixe. */}

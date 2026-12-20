@@ -3,12 +3,12 @@
 Variables d'environnement et réglages.
 
 Les réglages se lisent sous le préfixe `MEMOGLYPH_*`. Les clés et modèles cloud sont lus **sans préfixe**
-(`MISTRAL_*`, `OPENAI_*`). Liste complète et défauts : [SPEC.md §14](../SPEC.md).
+(`MISTRAL_*`, `OPENAI_*`). Le fichier [`.env.example`](../.env.example) présente les réglages avec leurs valeurs d’exemple.
 
 | Variable | Usage |
 |---|---|
 | `HF_TOKEN` | accès au modèle pyannote gated (diarisation) |
-| `MEMOGLYPH_MLX_LLM_MODEL` | modèle LLM local, `mlx-community/Qwen3-4B-Instruct-2507-4bit` par défaut |
+| `MEMOGLYPH_MLX_LLM_MODEL` | modèle MLX de l’Assistant et du choix du type de réunion, `mlx-community/Qwen3-4B-Instruct-2507-4bit` par défaut |
 | `MEMOGLYPH_FAITS` | `1` active les faits de la réunion (ECL), expérimentaux, désactivés par défaut : onglet « Faits », ses routes, l'outil MCP `lire_faits`, `ecl-extraire` |
 | `MEMOGLYPH_ECL_MLX_MODEL` | modèle local des faits de la réunion (ECL), `ibm-granite/granite-4.2-8b-q4-mlx` par défaut ; vide : celui du LLM local |
 | `ANTHROPIC_API_KEY` | clé API Anthropic (moteur `anthropic`, Claude Haiku 5.5 par défaut) |
@@ -19,6 +19,8 @@ Les réglages se lisent sous le préfixe `MEMOGLYPH_*`. Les clés et modèles cl
 | `MEMOGLYPH_MISTRAL_STT_TRANCHE_S` | au-delà de cette durée, Voxtral transcrit en tranches d'au plus cette durée, `3000` (50 min) par défaut ; `0` : jamais découper |
 | `MEMOGLYPH_MISTRAL_STT_RECOUVREMENT_S` | recouvrement entre deux tranches Voxtral, `30` s par défaut |
 | `MEMOGLYPH_MISTRAL_AUDIO_S_PAR_MINUTE` | limite audio du palier Mistral suivie par les envois, `3600` s d'audio par minute par défaut |
+| `OVH_AI_ENDPOINTS_ACCESS_TOKEN` | jeton OVHcloud AI Endpoints pour la rédaction en ligne |
+| `OVH_CHAT_MODEL` | identifiant du modèle sur OVHcloud AI Endpoints, à renseigner explicitement |
 | `OPENAI_API_KEY` | clé API OpenAI pour les comptes-rendus (Responses API) |
 | `MEMOGLYPH_OPENAI_CHAT_MODEL` | modèle LLM OpenAI, `gpt-5.6-luna` par défaut |
 | `OPENROUTER_API_KEY` | clé API OpenRouter (fournisseur `openrouter`, en ligne) |
@@ -35,7 +37,9 @@ Les réglages se lisent sous le préfixe `MEMOGLYPH_*`. Les clés et modèles cl
 | `MEMOGLYPH_EMBED_LOCAL_MODEL` | modèle d'embeddings local, `intfloat/multilingual-e5-large` par défaut |
 | `MEMOGLYPH_KEEP_FAITHFUL` | conserve le FLAC fidèle, activé par défaut |
 
-Pour OpenRouter et Groq : après avoir ajouté ou changé une clé dans `.env`, redémarrer l'instance. Les clés ne se saisissent que dans `.env` (jamais à l'écran) ; l'adresse de chaque service est fixe et aucun réglage ne la change.
+Le compte rendu en local utilise Inkling. `uv sync --locked --group diar` installe `mlx-vlm` et `llguidance` pour ce moteur.
+
+Après avoir ajouté ou changé une clé dans `.env`, redémarrer l'instance. Les clés ne se saisissent que dans `.env` (jamais à l'écran) ; l'adresse de chaque service est fixe et aucun réglage ne la change.
 
 Exemple de ports imposés :
 

@@ -49,7 +49,7 @@ describe('cibles de 44 px', () => {
     expect(petit).toMatch(/\.rail-contenu:not\(\.ouvert\)\s*\{\s*display:\s*none/)
     expect(petit).toMatch(/\.rail-bascule\s*\{[^}]*display:\s*flex;[^}]*min-height:\s*44px/)
     expect(petit).toMatch(/\.meeting-tabs\s*\{[^}]*position:\s*static;[^}]*flex-wrap:\s*wrap/)       // à la ligne, et plus collants
-    expect(petit).toMatch(/\.meeting-workspace \.transcript-reader \.player\s*\{\s*top:\s*128px/)   // le lecteur se pose sous la seule barre haute
+    expect(petit).toMatch(/\.meeting-workspace \.transcript-reader \.player\s*\{\s*top:\s*var\(--hauteur-tete\)/)
     // Au bureau, le bouton n'existe pas : le rail reste affiché.
     expect(css).toMatch(/@media \(min-width: 601px\)\s*\{\s*\.rail-bascule\s*\{\s*display:\s*none/)
   })

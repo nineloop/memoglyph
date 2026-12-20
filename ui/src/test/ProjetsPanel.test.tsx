@@ -31,7 +31,7 @@ beforeEach(() => localStorage.clear())
 describe('le panneau des projets', () => {
   it('montre les groupes : Tous mes projets, Non classé, Projets, Partagés avec moi', () => {
     render(<Cadre />)
-    const nav = screen.getByRole('navigation', { name: /projets de la bibliothèque|library projects/i })
+    const nav = screen.getByRole('navigation', { name: /projets des réunions|meeting projects/i })
     expect(within(nav).getByRole('link', { name: /tous mes projets|all my projects/i })).toBeInTheDocument()
     expect(within(nav).getByRole('link', { name: /non classé|unclassified/i })).toBeInTheDocument()
     expect(within(nav).getByRole('heading', { name: /^projets$|^projects$/i })).toBeInTheDocument()
@@ -106,7 +106,7 @@ describe('le panneau des projets', () => {
 
   it('replié : chaque projet porte ses INITIALES, son nom reste le nom accessible et l\'infobulle', () => {
     render(<Cadre replie consulte="a" />)
-    const nav = screen.getByRole('navigation', { name: /projets de la bibliothèque|library projects/i })
+    const nav = screen.getByRole('navigation', { name: /projets des réunions|meeting projects/i })
     const ra = within(nav).getByRole('link', { name: /réunions ami/i })
     expect(ra).toHaveTextContent('RA')
     expect(ra).toHaveAttribute('title', 'Réunions AMI')

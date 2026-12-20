@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
@@ -12,6 +13,7 @@ from . import docid
 from . import llm
 from . import media
 from . import messages
+from . import points_reprise
 from . import projects
 from . import provenance
 from . import resources
@@ -20,10 +22,17 @@ from . import telemetry
 from . import writer_md
 from .stt import DEFAULT_ENGINE, engine_spec, get_engine
 from .stt import est_local as stt_est_local
-from .stt_base import Segment, Transcript
+from .stt_base import Segment
 
 # Callback de progression : (fraction 0..1, message)
 Progress = Callable[[float, str], None]
+
+
+class _LocuteursTranscription(points_reprise.Locuteurs):
+    """Les voix et leur provenance dans le même point de reprise."""
+
+    version_fusion: int | None = None
+    petits_locuteurs_retires: tuple[str, ...] = ()
 
 
 def _project_id_for_output(output_dir: Path) -> str:
@@ -125,11 +134,11 @@ def _run(
     *,
     engine_name: str = DEFAULT_ENGINE,
     language: Optional[str] = None,
+    langue_secours: Optional[str] = None,
     mistral_api_key: Optional[str] = None,
     llm_provider: str = llm.FOURNISSEUR_DEFAUT,
     diarize_on: bool = False,
     profile_on: bool = False,
-    report_on: bool = False,
     timestamps: bool = True,
     sensitivity: str = sens.SENSIBILITE_DEFAUT,
     capture: Optional[dict] = None,
@@ -137,11 +146,16 @@ def _run(
     output_dir: Optional[Path] = None,
     on_partial: Optional[Callable[[str], None]] = None,
     derived_from_document_id: Optional[str] = None,
+    reprise: points_reprise.PointsReprise | None = None,
 ) -> tuple[Path, str]:
     """Traite un fichier média et écrit le .md. Retourne (chemin_md, contenu_md).
 
     `capture` : provenance d'un enregistrement du compagnon de capture
     (`application`, `mode`), validée par l'appelant et recopiée telle quelle.
+
+    `langue_secours` : la langue retenue dans le compte, dernier recours de la garde sur la
+    langue (`core/langue_parole.py`) quand trop peu de parole permet de la détecter. Transmise
+    aux seuls moteurs qui la lisent (`garde_langue`) ; Voxtral détecte chez Mistral.
     """
     config.load_env()
     src = Path(src)
@@ -161,53 +175,19 @@ def _run(
         if progress:
             progress(frac, msg)
 
+    target_dir = output_dir or config.OUTPUT_DIR
+    point = reprise.lire("transcription", points_reprise.Transcription) if reprise else None
+    document_id = point.document_id if point else docid.nouveau()
+    meeting_id = point.meeting_id if point else docid.nouveau()
+    envoi = sens.Envoi(sensibilite=sensitivity, proprietaire=_proprietaire_de(target_dir), document_id=document_id)
     wav_path: Optional[Path] = None
-    try:
-        # 1. Extraction / normalisation audio (0–10 %)
-        report(0.01, messages.preparation_audio())
-        media.validate_input(src)
-        duration = media.probe_duration(src)
-        wav_path = media.to_wav16k(src)
-        input_pcm_sha256 = media.pcm_sha256(wav_path)
-        report(0.10, messages.audio_pret())
 
-        # 2. Transcription (10–50 %)
-        # Identité STABLE du document, MINTÉE AVANT la transcription pour que l'exécution FinOps
-        # `stt` porte le `document_id` du transcript (sinon l'exécution était persistée sans
-        # rattachement — la meta la réutilise plus bas, elle n'est plus re-mintée). Mintée avant
-        # le moteur, aussi, pour que la règle d'envoi la trace. N'affecte aucun comportement
-        # produit : mêmes ULID, générés un peu plus tôt.
-        document_id = docid.nouveau()
-        meeting_id = docid.nouveau()
-        # La règle de sensibilité AVANT le moteur cloud (`sensitivity.verifier_envoi`) :
-        # l'autorisation est celle du propriétaire du projet de destination. Contrôlée
-        # ici sans rien construire, puis relue juste avant l'envoi de l'audio : un
-        # travail qui a attendu son tour n'envoie pas sur un réglage désactivé entre-temps.
-        envoi = sens.Envoi(sensibilite=sensitivity,
-                           proprietaire=_proprietaire_de(output_dir or config.OUTPUT_DIR),
-                           document_id=document_id)
-        stt_local = stt_est_local(engine_name)
-        sens.controler(envoi, local=stt_local)
-        # Vrai quand un ultra-confidentiel est parti vers le cloud avec autorisation
-        # (transcription ou profil) : la provenance du transcript le dit.
-        ultra_autorise = False
-        stt_kwargs: dict[str, str | None] = {"language": language}
-        if mistral_api_key:
-            stt_kwargs["api_key"] = mistral_api_key
-        # `diarize_on` doit atteindre les moteurs qui diarisent eux-mêmes,
-        # sinon l'option de l'utilisateur est sans effet en mode cloud.
-        engine = get_engine(engine_name, diarize=diarize_on, **stt_kwargs)
-        # Texte poussé au fil de l'eau (delta) si le moteur sait le faire.
-        on_seg = None
-        if on_partial:
-            def on_seg(segs):  # noqa: E306
-                chunk = " ".join(s.text for s in segs).strip()
-                if chunk:
-                    on_partial(chunk)
-        # Nom imposé par `stt_base.STTEngine` — voir le contrat, et le test qui
-        # le vérifie. Passé seulement si utile : un moteur sans callback n'a pas
-        # à recevoir un kwarg dont il ne fait rien.
-        kw = {"on_partial": on_seg} if on_seg else {}
+    def audio_normalise() -> Path:
+        if reprise:
+            return media.to_wav16k(src, reprise.dossier / "audio-temporaire", atomique=True)
+        return media.to_wav16k(src)
+
+    try:
         # `project_id` du projet de DESTINATION, résolu TÔT et porté par l'exécution `stt`,
         # exactement comme le CR (`app_report`). Sans lui, l'exécution STT restait à
         # `project_id=NULL` et son coût — dominant pour une transcription locale — n'apparaissait
@@ -218,97 +198,149 @@ def _run(
             stt_project_id = _project_id_for_output(output_dir or config.OUTPUT_DIR)
         except Exception:  # noqa: BLE001 — la télémétrie ne casse jamais la génération
             stt_project_id = None
-        # Une EXÉCUTION FinOps `stt` (best-effort, dark) borne la transcription :
-        # wall-clock ici, et l'appel fournisseur (usage Mistral STT s'il l'expose)
-        # enregistré depuis le moteur. Ne change rien au contrat de transcription.
-        with telemetry.execution(
-            kind="stt",
-            document_id=document_id,
-            meeting_id=meeting_id,
-            project_id=stt_project_id,
-            provider=getattr(engine, "name", engine_name),
-            model=getattr(engine, "model_name", None),
-            # Quantité STT MESURÉE (durée audio, déjà sondée) : métrique NON-jeton pour un
-            # éventuel coût imputé (Whisper local n'a pas de jetons). Best-effort.
-            audio_seconds=(float(duration) if isinstance(duration, (int, float)) else None),
-        ):
-            ultra_autorise = sens.autoriser_envoi(
-                envoi, local=stt_local, fournisseur=getattr(engine, "name", engine_name))
-            transcript = engine.transcribe(wav_path, progress=_scaled(progress, 0.10, 0.50), **kw)
-        engine_label = getattr(engine, "name", engine_name)
-        # Le modèle SERVI l'emporte sur le modèle DEMANDÉ quand le fournisseur
-        # le déclare. `voxtral-mini-latest` est un alias : l'inscrire dans la
-        # provenance nommait l'intention, pas le fait, et deux documents
-        # produits à six mois d'écart portaient la même chaîne sans venir du
-        # même modèle. Un moteur qui ne déclare rien laisse `None`, et l'on
-        # retombe sur le nom demandé — en le sachant.
-        engine_model = (
-            getattr(transcript, "model_servi", None)
-            or getattr(engine, "model_name", config.WHISPER_MODEL)
-        )
+        if point is None:
+            # 1. Extraction / normalisation audio (0–10 %)
+            report(0.01, messages.preparation_audio())
+            media.validate_input(src)
+            duration = media.probe_duration(src)
+            wav_path = audio_normalise()
+            input_pcm_sha256 = media.pcm_sha256(wav_path)
+            report(0.10, messages.audio_pret())
 
-        # Segments vides écartés avant le détecteur : il compte des mots, un
-        # segment sans texte ne dit rien et fausserait les ratios.
-        segments_propres = [
-            Segment(start=s.start, end=s.end, text=s.text, speaker=s.speaker)
-            for s in transcript.segments
-            if s.text and s.text.strip()
-        ]
-        if len(segments_propres) != len(transcript.segments):
-            transcript = Transcript(
-                segments=segments_propres,
-                full_text=" ".join(s.text for s in segments_propres),
-                language=transcript.language,
-                model_servi=transcript.model_servi,
+            # 2. Transcription (10–50 %)
+            stt_local = stt_est_local(engine_name)
+            sens.controler(envoi, local=stt_local)
+            # Vrai quand un ultra-confidentiel est parti vers le cloud avec autorisation
+            # (transcription ou profil) : la provenance du transcript le dit.
+            ultra_autorise = False
+            stt_kwargs: dict[str, str | None] = {"language": language}
+            if mistral_api_key:
+                stt_kwargs["api_key"] = mistral_api_key
+            # `diarize_on` doit atteindre les moteurs qui diarisent eux-mêmes,
+            # sinon l'option de l'utilisateur est sans effet en mode cloud.
+            engine = get_engine(engine_name, diarize=diarize_on, **stt_kwargs)
+            # Texte poussé au fil de l'eau (delta) si le moteur sait le faire.
+            on_seg = None
+            if on_partial:
+                def on_seg(segs):  # noqa: E306
+                    chunk = " ".join(s.text for s in segs).strip()
+                    if chunk:
+                        on_partial(chunk)
+            # Nom imposé par `stt_base.STTEngine` — voir le contrat, et le test qui
+            # le vérifie. Passé seulement si utile : un moteur sans callback n'a pas
+            # à recevoir un kwarg dont il ne fait rien.
+            kw = {"on_partial": on_seg} if on_seg else {}
+            if getattr(engine, "garde_langue", False):
+                kw["langue_secours"] = langue_secours
+            # Une EXÉCUTION FinOps `stt` (best-effort, dark) borne la transcription :
+            # wall-clock ici, et l'appel fournisseur (usage Mistral STT s'il l'expose)
+            # enregistré depuis le moteur. Ne change rien au contrat de transcription.
+            with telemetry.execution(
+                kind="stt",
+                document_id=document_id,
+                meeting_id=meeting_id,
+                project_id=stt_project_id,
+                provider=getattr(engine, "name", engine_name),
+                model=getattr(engine, "model_name", None),
+                # Quantité STT MESURÉE (durée audio, déjà sondée) : métrique NON-jeton pour un
+                # éventuel coût imputé (Whisper local n'a pas de jetons). Best-effort.
+                audio_seconds=(float(duration) if isinstance(duration, (int, float)) else None),
+            ):
+                ultra_autorise = sens.autoriser_envoi(
+                    envoi, local=stt_local, fournisseur=getattr(engine, "name", engine_name))
+                transcript = engine.transcribe(wav_path, progress=_scaled(progress, 0.10, 0.50), **kw)
+            engine_label = getattr(engine, "name", engine_name)
+            # Le modèle SERVI l'emporte sur le modèle DEMANDÉ quand le fournisseur
+            # le déclare. `voxtral-mini-latest` est un alias : l'inscrire dans la
+            # provenance nommait l'intention, pas le fait, et deux documents
+            # produits à six mois d'écart portaient la même chaîne sans venir du
+            # même modèle. Un moteur qui ne déclare rien laisse `None`, et l'on
+            # retombe sur le nom demandé — en le sachant.
+            engine_model = (
+                getattr(transcript, "model_servi", None)
+                or getattr(engine, "model_name", config.WHISPER_MODEL)
             )
 
-        # REPLI de langue : uniquement quand le moteur n'en déclare aucune.
-        #
-        # Voxtral ne la déclare JAMAIS. `profiling._lang_directive(None)` retombe
-        # alors sur une consigne générique, là où les directives par langue sont
-        # rédigées DANS la langue cible — et `core/profiling.py` documente
-        # pourquoi ça compte : « une consigne en français le fait répondre en
-        # français, même si elle dit réponds en anglais ».
-        #
-        # MESURÉ : un entretien d'embauche ANGLAIS transcrit par Voxtral
-        # a été profilé en FRANÇAIS. Le même média en local, où Whisper déclare
-        # `en`, rend des rôles anglais.
-        #
-        # On ne DEVINE pas : `langue_probable` rend `None` dès que l'écriture est
-        # latine sans mots-outils tranchants, et le repli générique s'applique
-        # comme avant. Se tromper de langue est pire que ne pas en imposer — un
-        # mauvais ancrage produit un document entier dans la mauvaise langue,
-        # avec l'assurance d'une consigne explicite.
-        #
-        # Et on n'ÉCRASE jamais : un moteur qui déclare `ar` est cru.
-        if not transcript.language:
-            from . import quality
-
-            deduite = quality.langue_probable(s.text for s in segments_propres)
-            if deduite:
-                report(0.50, messages.langue_deduite(deduite))
-                transcript = Transcript(
-                    segments=transcript.segments,
-                    full_text=transcript.full_text,
-                    language=deduite,
-                    model_servi=transcript.model_servi,
+            # Segments vides écartés avant le détecteur : il compte des mots, un
+            # segment sans texte ne dit rien et fausserait les ratios.
+            segments_propres = [
+                Segment(start=s.start, end=s.end, text=s.text, speaker=s.speaker)
+                for s in transcript.segments
+                if s.text and s.text.strip()
+            ]
+            if len(segments_propres) != len(transcript.segments):
+                transcript = replace(
+                    transcript,
+                    segments=segments_propres,
+                    full_text=" ".join(s.text for s in segments_propres),
                 )
-        engine = None  # on n'en a plus besoin
 
-        # LA politique déclarée par le registre, toujours appliquée, jamais
-        # devinée. Plus de `hasattr` : c'est la déclaration qui est obligatoire,
-        # pas une seconde méthode sur chaque moteur.
-        #
-        # Un échec ICI ne perd pas le transcript — il produit
-        # `artifact_status: failed` avec son erreur. Voir `apply_policy`.
-        transcript, evaluation = artifact_policy.apply_policy(
-            spec.artifact_policy, transcript
-        )
+            # REPLI de langue : uniquement quand le moteur n'en déclare aucune.
+            #
+            # Voxtral ne la déclare JAMAIS. `profiling._lang_directive(None)` retombe
+            # alors sur une consigne générique, là où les directives par langue sont
+            # rédigées DANS la langue cible — et `core/profiling.py` documente
+            # pourquoi ça compte : « une consigne en français le fait répondre en
+            # français, même si elle dit réponds en anglais ».
+            #
+            # MESURÉ : un entretien d'embauche ANGLAIS transcrit par Voxtral
+            # a été profilé en FRANÇAIS. Le même média en local, où Whisper déclare
+            # `en`, rend des rôles anglais.
+            #
+            # On ne DEVINE pas : `langue_probable` rend `None` dès que l'écriture est
+            # latine sans mots-outils tranchants, et le repli générique s'applique
+            # comme avant. Se tromper de langue est pire que ne pas en imposer — un
+            # mauvais ancrage produit un document entier dans la mauvaise langue,
+            # avec l'assurance d'une consigne explicite.
+            #
+            # Et on n'ÉCRASE jamais : un moteur qui déclare `ar` est cru.
+            if not transcript.language:
+                from . import quality
+
+                deduite = quality.langue_probable(s.text for s in segments_propres)
+                if deduite:
+                    report(0.50, messages.langue_deduite(deduite))
+                    transcript = replace(transcript, language=deduite)
+            engine = None  # on n'en a plus besoin
+
+            # LA politique déclarée par le registre, toujours appliquée, jamais
+            # devinée. Plus de `hasattr` : c'est la déclaration qui est obligatoire,
+            # pas une seconde méthode sur chaque moteur.
+            #
+            # Un échec ICI ne perd pas le transcript — il produit
+            # `artifact_status: failed` avec son erreur. Voir `apply_policy`.
+            decision_langue = transcript.decision_langue
+            transcript, evaluation = artifact_policy.apply_policy(
+                spec.artifact_policy, transcript
+            )
+            if decision_langue is not None and transcript.decision_langue is None:
+                transcript = replace(transcript, decision_langue=decision_langue)
+
+            now = datetime.now()
+            out_path = writer_md.unique_path(src.stem, target_dir)
+            if reprise:
+                reprise.ecrire("transcription", points_reprise.Transcription(
+                    document_id=document_id, meeting_id=meeting_id, nom_markdown=out_path.name, date=now,
+                    duree=duration, empreinte_pcm=input_pcm_sha256, moteur=engine_label, modele=engine_model,
+                    ultra_autorise=ultra_autorise, texte=transcript, evaluation=evaluation,
+                ))
+        else:
+            transcript, evaluation = point.texte, point.evaluation
+            duration, input_pcm_sha256 = point.duree, point.empreinte_pcm
+            engine_label, engine_model = point.moteur, point.modele
+            now, ultra_autorise = point.date, point.ultra_autorise
+            out_path = target_dir / point.nom_markdown
+
+        # Le point de transcription reste la source de langue, même si les voix
+        # sont reprises depuis un ancien point qui n'en gardait pas la décision.
+        decision_langue = transcript.decision_langue
 
         # Si le moteur STT a fourni sa propre diarisation (ex: Voxtral Mini native)
         already_diarized = any(s.speaker for s in transcript.segments if s.text and s.text.strip())
         diarized = already_diarized
         embeddings: dict[str, list[float]] = {}
+        version_fusion: int | None = None
+        petits_locuteurs_retires: tuple[str, ...] = ()
         erreur_empreintes: Optional[str] = None
         # Même statut que le profilage et le compte-rendu : la diarisation est un
         # enrichissement OPTIONNEL, son échec ne coûte pas la transcription.
@@ -333,11 +365,15 @@ def _run(
         # L'indexation se fait dans l'appelant APRÈS le retour de `run()` : le
         # fichier précoce n'est donc jamais indexé deux fois.
         modele_profilage = llm.modele_servi(llm_provider)
-        now = datetime.now()
-        target_dir = output_dir or config.OUTPUT_DIR
-        # `document_id`/`meeting_id` sont MINTÉS plus haut (avant l'exécution FinOps `stt`) et
-        # réutilisés tels quels ici — pas de re-génération (deux ULID divergeraient).
-        out_path = writer_md.unique_path(src.stem, target_dir)
+        ecrit = reprise.lire("ecriture", points_reprise.FichierProduit) if reprise else None
+        if ecrit:
+            out_path = target_dir / ecrit.nom
+        elif point is not None and out_path.exists():
+            from .library import _split_frontmatter
+
+            meta, _ = _split_frontmatter(out_path.read_text(encoding="utf-8"))
+            if meta.get("id") != document_id:
+                out_path = writer_md.unique_path(src.stem, target_dir)
 
         def _ecrire(*, complet: bool) -> str:
             """Construit le front-matter, rend le Markdown et l'écrit sur `out_path`.
@@ -411,6 +447,7 @@ def _run(
                     engine=engine_label,
                     model=engine_model,
                     language_requested=language,
+                    **({"language_decision": decision_langue} if decision_langue is not None else {}),
                     timestamps=timestamps,
                     diarized=diarized,
                     profiled=bool(profile_data),
@@ -424,6 +461,8 @@ def _run(
                         f"{engine_label}:{engine_model}" if already_diarized
                         else (config.DIARIZATION_MODEL if diarized else None)
                     ),
+                    **({"diarization_merge_version": version_fusion,
+                        "small_speakers_removed": petits_locuteurs_retires} if version_fusion is not None else {}),
                     profiling_model=modele_profilage,
                     profiling_prompt_cache_size=llm.taille_cache_prompts(llm_provider),
                 ),
@@ -432,37 +471,47 @@ def _run(
                 transcript, meta, timestamps=timestamps, diarized=diarized,
                 profile=profile_data,
             )
-            writer_md.write_md(content, out_path)
+            if reprise:
+                points_reprise.ecrire_atomiquement(out_path, content.encode())
+            else:
+                writer_md.write_md(content, out_path)
             return content
 
         # Écriture précoce : la transcription seule, sur le disque immédiatement,
         # marquée `interrupted` jusqu'à la finalisation.
-        _ecrire(complet=False)
+        if ecrit is None:
+            _ecrire(complet=False)
 
         # 3. Diarisation optionnelle Pyannote (50–65 %) — si non déjà diarisé nativement
         has_timestamps = any(s.start != 0.0 or s.end != 0.0 for s in transcript.segments)
-        if diarize_on and has_timestamps and not already_diarized:
+        voix = reprise.lire("locuteurs", _LocuteursTranscription) if reprise and diarize_on else None
+        if voix is not None:
+            transcript, diarized, embeddings = voix.texte, voix.diarise, voix.empreintes
+            erreur_diarisation, erreur_empreintes = voix.erreur, voix.erreur_empreintes
+            version_fusion, petits_locuteurs_retires = voix.version_fusion, voix.petits_locuteurs_retires
+        elif diarize_on and has_timestamps and not already_diarized:
             report(0.50, messages.diarisation())
             from .diarization import diarize
             from .merge import merge_speakers
 
             try:
+                wav_path = wav_path or audio_normalise()
                 diar = diarize(wav_path, config.HF_TOKEN, progress=_scaled(progress, 0.50, 0.65))
                 # Le mapping vient de la fusion elle-même : le recalculer ici à
                 # partir des tours donnerait une numérotation différente et
                 # décalerait les empreintes par rapport aux « Speaker N » du .md.
-                segments, label_map = merge_speakers(transcript.segments, diar.turns)
-                transcript = Transcript(
-                    segments=segments,
-                    full_text=transcript.full_text,
-                    language=transcript.language,
-                )
+                # Les locuteurs fusionnés n'y figurent plus et leur vecteur tombe.
+                locuteurs_retires: list[str] = []
+                segments, label_map = merge_speakers(transcript.segments, diar.turns, locuteurs_retires=locuteurs_retires)
+                transcript = replace(transcript, segments=segments)
                 embeddings = {
                     label_map[raw]: vec
                     for raw, vec in diar.embeddings.items()
                     if raw in label_map
                 }
                 diarized = True
+                version_fusion = provenance.DIARIZATION_MERGE_VERSION
+                petits_locuteurs_retires = tuple(locuteurs_retires)
             except Exception as exc:  # noqa: BLE001 — le transcript reste généré
                 # Ce bloc était le SEUL des trois enrichissements optionnels sans
                 # garde, alors que
@@ -491,6 +540,7 @@ def _run(
                 if s.speaker and s.end > s.start:
                     tours_moteur.setdefault(s.speaker, []).append((s.start, s.end))
             try:
+                wav_path = wav_path or audio_normalise()
                 embeddings = empreintes_par_locuteur(
                     wav_path, tours_moteur, hf_token=config.HF_TOKEN,
                 )
@@ -507,25 +557,22 @@ def _run(
             finally:
                 unload_empreinte()
 
+        if reprise and diarize_on and voix is None:
+            reprise.ecrire("locuteurs", _LocuteursTranscription(
+                texte=transcript, diarise=diarized, empreintes=embeddings,
+                erreur=erreur_diarisation, erreur_empreintes=erreur_empreintes,
+                version_fusion=version_fusion, petits_locuteurs_retires=petits_locuteurs_retires,
+            ))
+
         # `modele_profilage` est résolu par le MOTEUR (seul à savoir ce qu'il
         # sert), une seule fois, plus haut — avant l'écriture précoce. Le
         # calculer deux fois laissait la provenance annoncée diverger du moteur réel.
 
-        # Libère les poids STT dès qu'ils ont servi, AVANT toute étape LLM.
-        #
-        # Ce déchargement était à l'intérieur du `if profile_on:` : un parcours
-        # « profilage désactivé, compte-rendu activé » — parfaitement courant —
-        # n'essayait donc même pas de rendre Whisper avant de charger Qwen, et
-        # les deux se disputaient la RAM unifiée.
-        #
-        # Le placer ici le rend inconditionnel : la transcription est terminée à
-        # ce point, quoi qu'il arrive ensuite, et rien ne justifie de garder
-        # 2,6 Go de poids qui ne resserviront pas dans ce passage.
-        import gc
-
+        # Rend les poids STT après usage pour libérer la mémoire unifiée avant
+        # le profilage ou un compte rendu lancé sans profilage.
         from . import stt
+
         stt.unload()
-        gc.collect()
 
         # 4. Profilage LLM optionnel (65–75 %)
         #
@@ -535,16 +582,11 @@ def _run(
         # (`core/profiling.py`). Or on est ici à l'étape 4, et le Markdown ne
         # s'écrit qu'à l'étape 5 — une transcription DÉJÀ RÉUSSIE, diarisation
         # comprise, était donc perdue parce qu'un serveur LLM était éteint.
-        #
-        # L'asymétrie était dans cette fonction même : le compte-rendu de
-        # l'étape 6 est enveloppé depuis toujours, avec le commentaire « le
-        # transcript reste généré ». Deux enrichissements optionnels du même
-        # fournisseur, deux traitements opposés, et c'est celui d'AVANT la
-        # publication qui n'était pas protégé. (`profile_data` / `erreur_profilage`
-        # sont initialisés plus haut, avant l'écriture précoce.)
-        if profile_on:
-            # Le profilage est le PREMIER usage du modèle local (avant le CR) :
-            # c'est ici que Qwen se télécharge/charge. On l'annonce juste avant.
+        profil = reprise.lire("profil", points_reprise.Profil) if reprise and profile_on else None
+        if profil is not None:
+            profile_data, ultra_autorise, erreur_profilage = profil.donnees, profil.ultra_autorise, profil.erreur
+        elif profile_on:
+            # Le profilage peut charger le modèle local. On l'annonce juste avant.
             _annoncer_modele_local(report, 0.64, llm_provider)
             report(0.65, messages.profilage(modele_profilage))
             from . import profiling
@@ -584,66 +626,39 @@ def _run(
                 report(0.75, messages.profilage_echoue(str(exc)))
                 print(f"[profilage] impossible sur {src.name} : {exc}")
 
+        if reprise and profile_on and profil is None:
+            reprise.ecrire("profil", points_reprise.Profil(
+                donnees=profile_data, ultra_autorise=ultra_autorise, erreur=erreur_profilage,
+            ))
+
         # 5. Ré-écriture ENRICHIE (75–80 %) — MÊME document, MÊME chemin que
         #    l'écriture précoce plus haut. `_ecrire` reconstruit la meta avec la
         #    diarisation et le profil désormais disponibles, et `write_md`
         #    écrase. La transcription était déjà sur le disque ; on ne fait ici
         #    que l'enrichir.
-        report(0.76, messages.ecriture_markdown())
-        content = _ecrire(complet=True)  # finalise : retire le marqueur `interrupted`
-        # Les artefacts durables suivent le MÊME dossier de sortie que le .md :
-        # un appelant isolé (tests) ne doit pas écrire dans les emplacements
-        # globaux — c'est ce qui avait pollué l'annexe d'empreintes.
-        corpus_root = target_dir if target_dir == config.OUTPUT_DIR else target_dir.parent
-        if embeddings:  # empreintes vocales : fichier annexe, pas le .md
-            from . import voiceprint
-            voiceprint.save_embeddings(document_id, embeddings, root=corpus_root)
-        # Copie audio compressée conservée à côté du corpus (re-traitement futur,
-        # backfill des empreintes, lecture) — best-effort, jamais bloquant.
-        media.archive_audio(src, document_id, root=corpus_root)      # écoute
-        media.archive_faithful(src, document_id, root=corpus_root)   # retraitement
-        media.keep_original(src, document_id, root=corpus_root)  # si KEEP_UPLOAD=1
+        if ecrit:
+            content = out_path.read_text(encoding="utf-8")
+        else:
+            report(0.76, messages.ecriture_markdown())
+            content = _ecrire(complet=True)  # finalise : retire le marqueur `interrupted`
+            # Les artefacts durables suivent le MÊME dossier de sortie que le .md :
+            # un appelant isolé (tests) ne doit pas écrire dans les emplacements
+            # globaux — c'est ce qui avait pollué l'annexe d'empreintes.
+            corpus_root = target_dir if target_dir == config.OUTPUT_DIR else target_dir.parent
+            if embeddings:  # empreintes vocales : fichier annexe, pas le .md
+                from . import voiceprint
+                voiceprint.save_embeddings(document_id, embeddings, root=corpus_root)
+            # Copie audio compressée conservée à côté du corpus (re-traitement futur,
+            # backfill des empreintes, lecture) — best-effort, jamais bloquant.
+            media.archive_audio(src, document_id, root=corpus_root)      # écoute
+            media.archive_faithful(src, document_id, root=corpus_root)   # retraitement
+            media.keep_original(src, document_id, root=corpus_root)  # si KEEP_UPLOAD=1
 
-        # 6. Compte-rendu LLM optionnel en fin de pipeline (80–98 %)
-        if report_on:
-            # Si le profilage a déjà tourné, le modèle local est chaud : ne pas
-            # ré-annoncer. Sinon, le CR est le premier usage — on l'annonce.
-            if not profile_on:
-                _annoncer_modele_local(report, 0.79, llm_provider)
-            report(0.80, messages.compte_rendu())
-            from . import report as report_mod
-            try:
-                # Seam UNIQUE : route locale → CR riche, cloud → CR hérité. Même
-                # contrat, même architecture de job — pas de second pipeline.
-                report_mod.generate_report(
-                    out_path.name,
-                    provider=llm_provider,
-                    mistral_api_key=mistral_api_key,
-                    progress=_scaled(progress, 0.80, 0.98)
-                )
-            except Exception as exc:  # noqa: BLE001 — le transcript reste généré
-                report(0.98, messages.compte_rendu_echoue(str(exc)))
-                # Réserve DURABLE : le message de progression disparaît avec la
-                # page ; le front-matter reste, et l'onglet Information l'affiche.
-                # Levée par le prochain CR réussi.
-                from . import library  # noqa: PLC0415
-                cause = " ".join(str(exc).split())[:300] or type(exc).__name__
-                library.ecrire_champ_meta(out_path, "report_error", cause)
+            if reprise:
+                reprise.ecrire("ecriture", points_reprise.FichierProduit(nom=out_path.name))
 
-        # Dernier usage du LLM : on lui rend sa place. Mesuré, un modèle chargé
-        # occupe ~6,1 Go et retombe à ~55 Mo une fois déchargé — récupérés juste
-        # avant l'indexation sémantique, qui charge son propre modèle. Symétrique
-        # de `stt.unload()` plus haut : sur une RAM unifiée, chaque famille de
-        # modèles doit rendre sa place. Best-effort, jamais bloquant.
-        # La condition « pas en mode cloud » a disparu d'ici : le déchargement
-        # est une CAPACITÉ du moteur, et c'est au registre de savoir lequel en
-        # a une. Un moteur distant ne tient rien à rendre, `llm.unload` ne fait
-        # donc rien — sans que ce module ait à nommer une implémentation.
-        if profile_on or report_on:
-            # L'import est REMONTÉ en tête de module. Ici, il faisait de `llm`
-            # une variable locale pour TOUTE la fonction : la résolution du
-            # modèle, 140 lignes plus haut, levait alors `UnboundLocalError`.
-            # Un import paresseux au milieu d'une fonction n'est pas neutre.
+        if profile_on:
+            # Libère la mémoire du modèle local avant l'indexation sémantique.
             llm.unload(provider=llm_provider)
 
         report(1.0, messages.termine(out_path.name))

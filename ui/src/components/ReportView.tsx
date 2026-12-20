@@ -6,8 +6,8 @@ import type { MessageKey } from '../lib/messages'
 const EVIDENCE_MARKER = '<!-- memoglyph:evidence -->'
 const NOTICE_MARKER = '<!-- memoglyph:generated-notices -->'
 
-function findMarker(body: string, marker: string): { index: number; length: number } {
-  const idx = body.indexOf(marker)
+function findMarker(body: string, marker: string, from = 0): { index: number; length: number } {
+  const idx = body.indexOf(marker, from)
   return idx >= 0 ? { index: idx, length: marker.length } : { index: -1, length: 0 }
 }
 
@@ -52,34 +52,22 @@ export function ReportView({
   const { t } = useLang()
   const body = withoutLeadingTitle(withoutFrontmatter(content))
   const evMatch = findMarker(body, EVIDENCE_MARKER)
+  const noticeMatch = findMarker(body, NOTICE_MARKER, evMatch.index < 0 ? 0 : evMatch.index + evMatch.length)
   const label = !genre
     ? null
     : GENRES_CONNUS.has(genre)
       ? t(`report.genre.${genre}` as MessageKey)
       : genre.replaceAll('_', ' ')
 
-  if (evMatch.index < 0) {
-    return (
-      <div className="report-view">
-        {label && <span className="report-genre">{label}</span>}
-        {model && (
-          <span className="report-model" title={t('report.model.title')}>
-            {t('report.model.label')} · <code>{model}</code>
-          </span>
-        )}
-        <MarkdownView content={body} />
-      </div>
-    )
-  }
-
-  const editorial = body.slice(0, evMatch.index).trim()
-  const afterMarker = body.slice(evMatch.index + evMatch.length)
-  const noticeMatch = findMarker(afterMarker, NOTICE_MARKER)
-  const evidence = (
-    noticeMatch.index >= 0 ? afterMarker.slice(0, noticeMatch.index) : afterMarker
-  ).trim()
+  const hasEvidence = evMatch.index >= 0
+  const hasNotices = noticeMatch.index >= 0
+  const editorialEnd = hasEvidence ? evMatch.index : hasNotices ? noticeMatch.index : body.length
+  const editorial = body.slice(0, editorialEnd).trim()
+  const evidence = hasEvidence
+    ? body.slice(evMatch.index + evMatch.length, hasNotices ? noticeMatch.index : body.length).trim()
+    : ''
   const notices = noticeMatch.index >= 0
-    ? afterMarker.slice(noticeMatch.index + noticeMatch.length).trim()
+    ? body.slice(noticeMatch.index + noticeMatch.length).trim()
     : ''
   const sourceCount = (evidence.match(/^### claim-\d+/gm) ?? []).length
 
@@ -91,14 +79,16 @@ export function ReportView({
           {t('report.model.label')} · <code>{model}</code>
         </span>
       )}
-      <MarkdownView content={editorial} onTimestamp={onTimestamp} />
-      <details className="report-evidence">
-        <summary>
-          {t('report.evidence.summary')}
-          {sourceCount > 0 && <span>{sourceCount}</span>}
-        </summary>
-        <MarkdownView content={evidence} />
-      </details>
+      <MarkdownView content={editorial} onTimestamp={hasEvidence || hasNotices ? onTimestamp : undefined} />
+      {evidence && (
+        <details className="report-evidence">
+          <summary>
+            {t('report.evidence.summary')}
+            {sourceCount > 0 && <span>{sourceCount}</span>}
+          </summary>
+          <MarkdownView content={evidence} />
+        </details>
+      )}
       {notices && <MarkdownView content={notices} />}
     </div>
   )

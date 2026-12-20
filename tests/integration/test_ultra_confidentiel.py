@@ -13,6 +13,7 @@ from api import main as api_main
 from api.jobs import JobManager
 from core import docid, llm, projects, semantic, sensitivity
 from tests.conftest import COMPTE_DE_TEST
+from tests.integration.test_regeneration_job import resultat_compte_rendu
 
 pytestmark = pytest.mark.integration
 
@@ -66,7 +67,6 @@ def test_la_regle_unique() -> None:
 
 @pytest.mark.parametrize("champs", [
     {"engine": "mistral"},                                         # transcription cloud
-    *({"llm_provider": p, "report_on": "true"} for p in CLOUD),    # CR cloud
     *({"llm_provider": p, "report_on": "false", "profile": "true"} for p in CLOUD),  # profil cloud
 ])
 def test_transcrire_un_ultra_confidentiel_en_cloud_est_refuse_avant_tout(client, inbox, monkeypatch,
@@ -101,22 +101,34 @@ def test_le_cr_d_un_ultra_confidentiel_en_cloud_est_refuse(client, isolated_stor
     from core import report
     monkeypatch.setattr(report, "generate_report", _jamais)
     nom = _document(isolated_stores, inbox, "rachat.md", "ultra_confidential")
-    reponse = client.post(f"/api/transcript/{nom}/report", params={"view_scope": inbox.id},
+    # Le refus du cloud doit précéder le dépôt du compte rendu ultra-confidentiel.
+    # La route par traitements porte désormais ce contrôle préalable.
+    reponse = client.post(f"/api/transcript/{nom}/report/jobs", params={"view_scope": inbox.id},
                           json={"llm_provider": fournisseur})
     assert reponse.status_code == 403 and reponse.json()["detail"] == sensitivity.REFUS_CLOUD
+    assert client.get("/api/jobs").json()["traitements"] == []
 
 
 def test_le_cr_reste_possible_en_local_et_pour_un_document_ordinaire(client, isolated_stores, inbox,
                                                                     monkeypatch) -> None:
     from core import report
     vus: list = []
-    monkeypatch.setattr(report, "generate_report", lambda nom, **k: vus.append((nom, k["provider"])) or {"ok": 1})
+
+    def generer(nom, **options):
+        vus.append((nom, options["provider"]))
+        return {"name": f"cr-{nom}"}
+
+    monkeypatch.setattr(report, "generate_report", generer)
     ultra = _document(isolated_stores, inbox, "rachat.md", "ultra_confidential")
     ordinaire = _document(isolated_stores, inbox, "point.md", "standard")
-    assert client.post(f"/api/transcript/{ultra}/report", params={"view_scope": inbox.id},
-                       json={"llm_provider": "mlx"}).status_code == 200
-    assert client.post(f"/api/transcript/{ordinaire}/report", params={"view_scope": inbox.id},
-                       json={"llm_provider": "openai"}).status_code == 200
+    # Attendre chaque traitement pour constater le moteur utilisé pour son document.
+    # La seule réponse du dépôt ne prouve plus que la génération a eu lieu.
+    local = client.post(f"/api/transcript/{ultra}/report/jobs", params={"view_scope": inbox.id},
+                        json={"llm_provider": "mlx"})
+    assert resultat_compte_rendu(client, local)["name"] == f"cr-{ultra}"
+    en_ligne = client.post(f"/api/transcript/{ordinaire}/report/jobs", params={"view_scope": inbox.id},
+                           json={"llm_provider": "openai"})
+    assert resultat_compte_rendu(client, en_ligne)["name"] == f"cr-{ordinaire}"
     assert vus == [(ultra, "mlx"), (ordinaire, "openai")]
 
 

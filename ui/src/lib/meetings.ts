@@ -1,4 +1,5 @@
 import type { LibraryItem, Meeting } from '../api'
+import { REFUS_CONTEXTE_COMPTE_RENDU } from './contexteCompteRendu'
 
 /**
  * Regroupement des documents en RÉUNIONS.
@@ -35,6 +36,7 @@ export type Reunion = {
   titre: string
   /** Date la plus ANCIENNE du groupe : celle de la réunion, pas du dernier retraitement. */
   date: string
+  genereLe?: string | null
   duree: string | null
   langue: string | null
   projet: string
@@ -47,6 +49,23 @@ export type Reunion = {
   comptesRendus: LibraryItem[]
   /** Le transcript à afficher par défaut. */
   retenu: LibraryItem
+  sensibilite?: string
+  compteRenduAEchoue?: boolean
+  contexteCompteRenduDepasse?: boolean
+  citationsAVerifier?: number | null
+  voixARefaire?: boolean
+  relanceVoixPossible?: boolean
+  relanceVoixIndisponible?: string | null
+}
+
+export function voixARefaire(reunion: Reunion): boolean {
+  return reunion.voixARefaire
+    ?? (reunion.transcripts.length > 0 && !reunion.transcripts.some((transcript) => transcript.diarization))
+}
+
+export function secondesReunion(duree: string | null): number | null {
+  if (!duree || !/^\d+(?::[0-5]\d){1,2}$/.test(duree)) return null
+  return duree.split(':').reduce((secondes, partie) => secondes * 60 + Number(partie), 0)
 }
 
 /** Titre de présentation uniquement : l'identité et le Markdown restent intacts. */
@@ -77,6 +96,7 @@ export function reunionDepuisApi(meeting: Meeting): Reunion {
     source: meeting.source,
     titre: meeting.title,
     date: meeting.date,
+    genereLe: meeting.generated_at,
     duree: meeting.duration,
     langue: meeting.language,
     projet: meeting.project,
@@ -85,6 +105,13 @@ export function reunionDepuisApi(meeting: Meeting): Reunion {
     transcripts: meeting.transcripts,
     comptesRendus: meeting.reports,
     retenu,
+    sensibilite: meeting.sensitivity_effective ?? meeting.sensitivity,
+    compteRenduAEchoue: Boolean(meeting.report_error),
+    contexteCompteRenduDepasse: meeting.report_error === REFUS_CONTEXTE_COMPTE_RENDU,
+    citationsAVerifier: meeting.citations_a_verifier,
+    voixARefaire: meeting.voix_a_refaire,
+    relanceVoixPossible: meeting.relance_voix_possible,
+    relanceVoixIndisponible: meeting.relance_voix_indisponible,
   }
 }
 

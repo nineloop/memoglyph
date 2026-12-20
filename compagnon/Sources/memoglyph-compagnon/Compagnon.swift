@@ -31,14 +31,21 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Renvois automatiques déjà faits, par fichier ; remis à zéro par un renvoi manuel.
     private var renvois: [String: Int] = [:]
     private var minuteries: [String: DispatchWorkItem] = [:]
-    /// La réunion de chaque capture prête, pour ouvrir cette réunion-là.
-    private var pretes: [String: (reunion: String, projet: String?, meetingId: String?)] = [:]
-    /// Ce que le serveur dit des traitements (le nombre, et SES captures seulement), relevé à l'ouverture du menu.
+    /// Liens de repli quand le serveur ne donne pas encore la projection de la capture.
+    private var pretes: [String: (projet: String?, meetingId: String?)] = [:]
+    /// La correspondance avec le serveur pour un envoi accepté pendant cette session.
+    private var suivis: [String: String] = [:]
     private var comptes: Comptes?
-    /// La dernière confirmation (« Rangé dans … »), avec « Suivre ».
-    private var confirmation: String?
-    /// La capture à laquelle se rapporte la confirmation, et son projet : l'attente se met à jour avec son suivi.
-    private var confirmationDe: (fichier: String, projet: String?)?
+    private var lectureCapturesEnCours = false
+    private var releveCaptures: DispatchWorkItem?
+    private var generationLiaison = 0
+    private var travauxANotifier: Set<String> = []
+    private lazy var notifications = NotificationsCapture(langue: langue) { [weak self] reunion, projet, identifiant in
+        guard let self, let liaison = self.liaison, !self.liaisonRefusee,
+              self.identifiantLiaisonNotification == identifiant else { return }
+        NSWorkspace.shared.open(ClientMemoglyph.lien(adresse: liaison.adresse, projet: projet, reunion: reunion))
+    }
+    private var autorisationNotification: AutorisationNotification { notifications?.autorisation ?? .desactivee }
 
     /// Les captures restent sur ce Mac, envoyées ou non : Memoglyph en reçoit une copie. Pour un essai
     /// (`MEMOGLYPH_COMPAGNON_SERVICE`), le dossier — donc la file de renvoi — et le réglage du projet
@@ -47,6 +54,15 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
         .appendingPathComponent("Memoglyph/\(Espace.nomDuDossier(service: Trousseau.service))", isDirectory: true)
     private static let fichierFile = dossier.appendingPathComponent(".envoi-en-attente.json")
     private static let cleProjet = Espace.cleDuProjet(service: Trousseau.service)
+    private static let cleInvitation = "\(Trousseau.service).invitation-notifications"
+    private static let cleLiaisonNotification = "\(Trousseau.service).liaison-notifications"
+
+    private var identifiantLiaisonNotification: String {
+        if let identifiant = UserDefaults.standard.string(forKey: Self.cleLiaisonNotification) { return identifiant }
+        let identifiant = UUID().uuidString
+        UserDefaults.standard.set(identifiant, forKey: Self.cleLiaisonNotification)
+        return identifiant
+    }
 
     private var projetChoisi: String? {
         get { UserDefaults.standard.string(forKey: Compagnon.cleProjet) }
@@ -54,6 +70,8 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.mainMenu = menuPrincipal(langue)
+        notifications?.actualiser()
         icone = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
         menu.delegate = self
@@ -74,7 +92,7 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if enregistreur != nil { arreter() }
+        if enregistreur != nil { arreter(inviterAuxNotifications: false) }
         return .terminateNow
     }
 
@@ -82,77 +100,205 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         rafraichir()
+        notifications?.actualiser()
         menu.removeAllItems()
-        // Active, sans effet : une ligne sans action est grisée et l'état de la liaison doit ressortir.
-        menu.addItem(element(destination(), #selector(ligneSansAction)))
-        menu.addItem(.separator())
         if let enCours, etat.visible {
-            let titre = "● \(enCours.visio ? "Visio" : "Replay") · \(enCours.cible) · \(etat.temps(maintenant: maintenant()))"
-            // Active, sans effet : comme les lignes d'état, elle ne doit pas être grisée.
-            menu.addItem(element(titre, #selector(ligneSansAction)))
-            for p in remplacants {
-                let item = element(t(.menuReprendreSur, ["nom": p.nom, "pid": String(p.pid)]), #selector(reprendre))
+            let enregistrement = element(t(.menuEnregistrement), #selector(ligneSansAction))
+            enregistrement.subtitle = enCours.cible
+            let symboleRouge = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(hierarchicalColor: .systemRed))
+            symboleRouge?.isTemplate = false
+            enregistrement.image = symboleRouge
+            enregistrement.badge = NSMenuItemBadge(string: etat.temps(maintenant: maintenant()))
+            menu.addItem(enregistrement)
+            for (p, nom) in zip(remplacants, titresDesProcessus(remplacants.map(\.nom))) {
+                let item = element(t(.menuReprendreSur, ["nom": nom]), #selector(reprendre))
                 item.representedObject = p.pid
                 menu.addItem(item)
             }
             menu.addItem(element(t(.menuArreter), #selector(arreterDepuisMenu), touche: "."))
         } else {
-            menu.addItem(sousMenuVisio())
-            menu.addItem(sousMenuReplay())
+            menu.addItem(enteteLiaison())
+            menu.addItem(.separator())
+            commandesEnregistrement().forEach { menu.addItem($0) }
+        }
+        let captures = lignesCaptures()
+        if !captures.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(.sectionHeader(title: t(.menuCaptures)))
+            captures.forEach { menu.addItem($0.element($0.titre)) }
         }
         menu.addItem(.separator())
-        if let confirmation {
-            menu.addItem(element(confirmation, #selector(ligneSansAction)))
-            if liaison != nil { menu.addItem(element(t(.actionSuivre), #selector(suivreLesTraitements))) }
+        menu.addItem(element(t(.menuReunions), #selector(ouvrirReunions), touche: "o"))
+        if enCours == nil {
+            menu.addItem(sousMenuProjet())
+            menu.addItem(sousMenuReglages())
         }
-        for (fichier, etat) in etats.sorted(by: { $0.key < $1.key }) {
-            menu.addItem(ligneDeCapture(fichier, etat))
-        }
-        if !file.captures.isEmpty {
-            menu.addItem(element(t(.menuRenvoyerCaptures, ["n": String(file.captures.count)]), #selector(renvoyerALaMain)))
-        }
-        menu.addItem(sousMenuProjet())
-        menu.addItem(element(t(liaison == nil ? .menuRelier : .menuChangerLiaison), #selector(relier)))
-        if liaison != nil { menu.addItem(element(t(.menuOublier), #selector(oublierLaLiaison))) }
-        menu.addItem(element(t(.menuOuvrirDossier), #selector(ouvrirDossier)))
         menu.addItem(element(t(.menuQuitter), #selector(quitter), touche: "q"))
     }
 
-    private func t(_ cle: Cle, _ valeurs: [String: String] = [:]) -> String { Texte.phrase(cle, langue, valeurs) }
+    private func etatLiaison() -> Texte.Pastille {
+        Texte.etatDeLaLiaison(lie: liaison != nil, joignable: joignable,
+                             derniereIssue: liaisonRefusee ? .jetonRefuse : nil)
+    }
 
-    /// Une capture : son état en phrase courte, le détail au survol. Une capture « prête » ouvre sa réunion.
-    private func ligneDeCapture(_ fichier: String, _ etat: EtatCapture) -> NSMenuItem {
-        let actifs = comptes?.actifs ?? 0
-        let titre = Texte.etiquette(fichier, Texte.ligne(etat, actifs: actifs, langue), langue)
-        let item: NSMenuItem
-        if case .prete = etat, let prete = pretes[fichier] {
-            item = element(titre, #selector(ouvrirReunion))
-            item.representedObject = fichier
-            item.toolTip = t(.menuOuvrirReunion, ["reunion": prete.reunion])
-        } else {
-            // Une ligne SANS action est grisée, et AppKit n'y montre pas toujours l'infobulle : action sans effet.
-            item = element(titre, #selector(ligneSansAction))
-            item.toolTip = detail(etat)
+    private func enteteLiaison() -> NSMenuItem {
+        let etat = etatLiaison()
+        let item = element(etat == .horsLigne ? t(.menuMemoglyphArrete) : "Memoglyph", #selector(ligneSansAction))
+        item.image = NSImage(systemSymbolName: "waveform.circle", accessibilityDescription: nil)
+        switch etat {
+        case .liee: item.subtitle = t(.menuLiaisonActive)
+        case .horsLigne: item.subtitle = t(.menuCapturesEnAttente)
+        case .nonRelie: item.subtitle = t(.menuLiaisonNonRelie)
+        case .verification: item.subtitle = t(.menuLiaisonVerification)
+        case .refusee: item.subtitle = Texte.pastille(etat, langue)
         }
         return item
     }
 
-    /// Le détail au survol. Jamais le titre d'une réunion qui n'est pas la sienne : le serveur ne
-    /// rend, avec ce jeton, que SES captures et le nombre des autres traitements.
-    private func detail(_ etat: EtatCapture) -> String? {
-        switch etat {
-        case .attente(_, _, .occupe), .traitement(_, _, true):
-            guard let comptes else { return nil }
-            var lignes = comptes.captures.filter { $0.statut == "running" || $0.statut == "pending" }
-                .map { $0.projet.isEmpty ? $0.titre : "\($0.titre) · \($0.projet)" }
-            let autres = comptes.actifs - comptes.captures.filter { $0.statut == "running" }.count
-            if autres > 0 { lignes.append(t(.detailAutres, ["n": String(autres)])) }
-            return lignes.isEmpty ? nil : lignes.joined(separator: "\n")
-        case .echecTraitement(let raison):
-            return t(.enAttenteDetail, ["detail": raison])
-        default:
-            return nil
+    private func t(_ cle: Cle, _ valeurs: [String: String] = [:]) -> String { Texte.phrase(cle, langue, valeurs) }
+
+    private enum ActionCapture {
+        case ouvrir(projet: String?, reunion: String?)
+        case suivre
+        case renvoyer(String)
+        case montrer(String)
+    }
+
+    private struct LigneCaptureMenu {
+        let travail: String?
+        let fichier: String
+        let date: Date?
+        let element: (String) -> NSMenuItem
+    }
+
+    private func lignesCaptures() -> [(travail: String?, titre: String, element: (String) -> NSMenuItem)] {
+        let distantes = comptes?.captures.filter { $0.capture != nil } ?? []
+        let travaux = Set(distantes.map(\.id))
+        let reunions = Set(distantes.compactMap { ligne -> String? in
+            guard case .prete(_, _, let reunion, _)? = ligne.capture else { return nil }
+            return reunion
+        })
+        // Une capture en file a sa ligne même avant que le premier envoi ait renseigné son état.
+        let enFile = Set(file.captures.map(\.fichier))
+        let locales = enFile.union(etats.keys).sorted(by: >).compactMap { fichier -> LigneCaptureMenu? in
+            if !enFile.contains(fichier) {
+                guard suivis[fichier].map(travaux.contains) != true,
+                      pretes[fichier]?.meetingId.map(reunions.contains) != true else { return nil }
+            }
+            let etat = etats[fichier]
+            return LigneCaptureMenu(travail: nil, fichier: fichier,
+                                    date: NomCapture.date(fichier)) { titre in
+                self.ligneLocale(fichier, etat, titre: titre)
+            }
         }
+        let refus = (file.refus ?? [:]).sorted { $0.key > $1.key }.map { fichier, refus in
+            LigneCaptureMenu(travail: nil, fichier: fichier,
+                             date: NomCapture.date(fichier)) { titre in
+                self.ligneRefusee(fichier, refus, titre: titre)
+            }
+        }
+        let serveur = distantes.compactMap { ligne -> LigneCaptureMenu? in
+            guard let capture = ligne.capture else { return nil }
+            let fichier = NomCapture.fichierAvecExtension(ligne.titre)
+            return LigneCaptureMenu(travail: ligne.id, fichier: fichier,
+                                    date: NomCapture.date(fichier) ?? ligne.depose) { titre in
+                self.ligneServeur(titre, capture)
+            }
+        }
+        let lignes = (serveur + locales + refus).sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+        return zip(lignes, Self.titresCaptures(lignes.map(\.fichier), langue)).map { ligne, titre in
+            (ligne.travail, titre, ligne.element)
+        }
+    }
+
+    static func titresCaptures(_ fichiers: [String], _ langue: Langue) -> [String] {
+        let titres = fichiers.map { Texte.titreCaptureLocale($0, langue) }
+        let parTitre = Dictionary(grouping: titres, by: { $0 })
+        return zip(fichiers, titres).map { fichier, titre in
+            let homonymes = (parTitre[titre]?.count ?? 0) > 1
+            return homonymes ? Texte.titreCaptureLocale(fichier, langue, avecHeure: true) : titre
+        }
+    }
+
+    private func ligneServeur(_ titre: String, _ etat: EtatCaptureServeur) -> NSMenuItem {
+        let statut = Texte.statutServeur(etat, langue)
+        switch etat {
+        case .enAttente:
+            return elementCapture(titre, statut.sousTitre, "clock", .systemOrange, .suivre, .menuOuvrirSuivi)
+        case .transcription:
+            return elementCapture(titre, statut.sousTitre, "waveform", .systemBlue, .suivre, .menuOuvrirSuivi)
+        case .aRelancer:
+            return elementCapture(titre, statut.sousTitre, "exclamationmark.circle", .systemRed, .suivre, .menuOuvrirSuivi)
+        case .indisponible:
+            return elementCapture(titre, statut.sousTitre, "exclamationmark.circle", .systemGray)
+        case .prete(_, let compteRendu, let reunion, let projet):
+            let ouvrir = ActionCapture.ouvrir(projet: projet, reunion: reunion)
+            switch compteRendu {
+            case .aFaire where statut.principal == .captureVoixARefaire:
+                return elementCapture(titre, statut.sousTitre, "person.wave.2", .systemOrange, ouvrir, .menuOuvrirRelancer)
+            case .aFaire:
+                return elementCapture(titre, statut.sousTitre, "doc.text", .systemTeal, ouvrir, .menuOuvrirRediger)
+            case .redaction:
+                return elementCapture(titre, statut.sousTitre, "pencil", .systemBlue, ouvrir, .menuOuvrir)
+            case .pret:
+                return elementCapture(titre, statut.sousTitre, "checkmark.circle", .systemGreen, ouvrir, .menuOuvrir)
+            case .aRefaire:
+                return elementCapture(titre, statut.sousTitre, "exclamationmark.circle", .systemRed, ouvrir, .menuOuvrirRegenerer)
+            }
+        }
+    }
+
+    private func ligneLocale(_ fichier: String, _ etat: EtatCapture?, titre: String) -> NSMenuItem {
+        switch etat {
+        case nil, .sansLiaison?, .attente?, .nonEnvoyee?:
+            let aide = etat.map { Texte.ligne($0, actifs: comptes?.actifs ?? 0, langue) }
+            return elementCapture(titre, t(.capturePasEnvoyee), "clock", .systemOrange, .renvoyer(fichier), .menuRenvoyer,
+                                  aide: aide, actionVisible: true)
+        case .envoi?:
+            return elementCapture(titre, t(.captureEnvoiMenu), "arrow.up.circle", .systemBlue)
+        case .recue?, .traitement(_, _, true)?:
+            return ligneServeur(titre, .enAttente)
+        case .traitement?:
+            return ligneServeur(titre, .transcription(etape: nil, total: nil))
+        case .prete?:
+            let lien = pretes[fichier]
+            return elementCapture(titre, t(.captureTranscriptPret), "doc.text", .systemTeal,
+                                  .ouvrir(projet: lien?.projet, reunion: lien?.meetingId), .menuOuvrirRediger)
+        case .echecTraitement?:
+            return ligneServeur(titre, .aRelancer)
+        case .suiviInterrompu(let cause)?:
+            return elementCapture(titre, Texte.ligne(.suiviInterrompu(cause), langue), "exclamationmark.circle", .systemOrange,
+                                  .suivre, .menuOuvrirSuivi)
+        }
+    }
+
+    private func ligneRefusee(_ fichier: String, _ refus: RefusCapture, titre: String) -> NSMenuItem {
+        switch refus {
+        case .muette:
+            return elementCapture(titre, t(.captureAucunSon), "exclamationmark.circle", .systemRed, .montrer(fichier),
+                                  .menuVoirFichier, aide: t(.captureAucunSonAide), actionVisible: true)
+        case .tropCourte(let minimum, let duree):
+            let raison = Texte.raison(.audioTropCourt(minimum: minimum, duree: duree), langue)
+            return elementCapture(titre, Texte.sousTitreAudioTropCourt(duree, langue), "exclamationmark.circle",
+                                  .systemRed, .montrer(fichier), .menuVoirFichier, aide: raison, actionVisible: true)
+        }
+    }
+
+    private func elementCapture(_ titre: String, _ sousTitre: String, _ symbole: String, _ couleur: NSColor,
+                                _ action: ActionCapture? = nil, _ libelle: Cle? = nil,
+                                aide: String? = nil, actionVisible: Bool = false) -> NSMenuItem {
+        let item = NSMenuItem(title: titre, action: action == nil ? nil : #selector(agirSurCapture), keyEquivalent: "")
+        item.target = self
+        item.representedObject = action
+        item.subtitle = sousTitre
+        let image = NSImage(systemSymbolName: symbole, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(hierarchicalColor: couleur))
+        image?.isTemplate = false
+        item.image = image
+        if let libelle, actionVisible { item.badge = NSMenuItemBadge(string: t(libelle)) }
+        item.toolTip = [aide, libelle.map { t($0) }].compactMap { $0 }.joined(separator: "\n")
+        return item
     }
 
     private func element(_ titre: String, _ action: Selector, touche: String = "") -> NSMenuItem {
@@ -163,58 +309,68 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func destination() -> String {
         // La pastille : un libellé ET une forme (● liée, ○ hors ligne, ◌ vérification), jamais la couleur seule.
-        let pastille = Texte.pastille(Texte.etatDeLaLiaison(lie: liaison != nil, joignable: joignable,
-                                                                    derniereIssue: liaisonRefusee ? .jetonRefuse : nil), langue)
-        guard let liaison else { return "\(pastille) — Memoglyph" }
+        let pastille = Texte.pastille(etatLiaison(), langue)
+        guard let liaison else { return "Memoglyph · \(pastille)" }
         let hote = liaison.adresse.host ?? ""
-        let lieu = ["127.0.0.1", "localhost", "::1"].contains(hote) ? t(.destinationCeMac) : hote
+        let lieu = ["127.0.0.1", "localhost", "::1"].contains(hote) ? t(.destinationLocale) : hote
         let projet = projets.first { $0.id == projetChoisi }.map { Texte.nomDeProjet($0.nom, kind: $0.kind, langue) }
             ?? t(.destinationProjetParDefaut)
-        return "\(pastille) — Memoglyph · \(lieu) · \(projet)"
+        return "Memoglyph · \(lieu) · \(projet)"
     }
 
-    /// Visio : les appels en cours en tête, puis une ligne par application ouverte qui a
-    /// l'audio ouvert, puis les autres processus et tout le son du Mac. Le choix est calculé
-    /// par `ChoixVisio` ; chaque ligne vise l'identifiant du parent, qui couvre ses auxiliaires.
-    private func sousMenuVisio() -> NSMenuItem {
-        let item = NSMenuItem(title: t(.menuDemarrerVisio), action: nil, keyEquivalent: "")
+    private func commandesEnregistrement() -> [NSMenuItem] {
+        let item = NSMenuItem(title: t(.menuEnregistrer), action: nil, keyEquivalent: "")
+        item.image = NSImage(systemSymbolName: "mic", accessibilityDescription: nil)
         let sous = NSMenu()
+        item.submenu = sous
         do {
+            let processus = try ProcessusAudio.lister()
             let applications = NSWorkspace.shared.runningApplications
-                .filter { $0.activationPolicy == .regular }
-                .compactMap { a in a.bundleIdentifier.map { ($0, a.localizedName ?? $0) } }
-            let menu = ChoixVisio.menu(try ProcessusAudio.lister(), applications: applications)
-            if menu.appels.isEmpty {
-                // Sans action, l'élément est grisé.
+            let ouvertes = applications.filter { $0.activationPolicy == .regular }
+                .compactMap { app in app.bundleIdentifier.map { ($0, app.localizedName ?? $0) } }
+            let visio = ChoixVisio.menu(processus, applications: ouvertes)
+            let replay = ChoixReplay.candidats(processus, applications: applications.compactMap { app in
+                app.bundleIdentifier.map { ($0, app.localizedName ?? $0) }
+            })
+            let raccourcis = visio.appels.map { appel in
+                let ligne = ligneVisio(appel)
+                ligne.title = t(.menuEnregistrerAppel, ["nom": ChoixVisio.nom(appel, langue)])
+                ligne.subtitle = t(.menuAppelEnCours)
+                ligne.image = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: nil)
+                return ligne
+            }
+            if !raccourcis.isEmpty { item.title = t(.menuAutreCapture) }
+            sous.addItem(.sectionHeader(title: t(.menuGroupeAppel)))
+            for appel in visio.appels + visio.applications { sous.addItem(ligneVisio(appel)) }
+            if visio.appels.isEmpty && visio.applications.isEmpty {
                 sous.addItem(NSMenuItem(title: ChoixVisio.aucunAppel(langue), action: nil, keyEquivalent: ""))
             }
-            for appel in menu.appels {
-                let ligne = ligneVisio(appel)
-                ligne.attributedTitle = NSAttributedString(
-                    string: appel.libelle(langue), attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
-                ligne.image = NSImage(systemSymbolName: "phone.fill", accessibilityDescription: appel.libelle(langue))
+            sous.addItem(.separator())
+            sous.addItem(.sectionHeader(title: t(.menuGroupeVideo)))
+            for (candidat, nom) in zip(replay, titresDesProcessus(replay.map(\.nom))) {
+                let ligne = element(nom, #selector(demarrerReplay))
+                ligne.representedObject = candidat.processus.pid
                 sous.addItem(ligne)
             }
+            if replay.isEmpty {
+                sous.addItem(NSMenuItem(title: t(.menuRienNeJoue), action: nil, keyEquivalent: ""))
+            }
             sous.addItem(.separator())
-            menu.applications.forEach { sous.addItem(ligneVisio($0)) }
-            if !menu.autres.isEmpty {
-                let autres = NSMenuItem(title: t(.menuAutresProcessus), action: nil, keyEquivalent: "")
+            let tout = element(t(.menuToutLeSon), #selector(demarrerToutLeSon))
+            tout.subtitle = t(.menuToutLeSonAide)
+            sous.addItem(tout)
+            if !visio.autres.isEmpty {
+                let autres = NSMenuItem(title: t(.menuAutresApplications), action: nil, keyEquivalent: "")
                 let liste = NSMenu()
-                for p in menu.autres {
-                    let ligne = ligneVisio(p)
-                    if p.cible != p.nom { ligne.title += "  (\(p.cible))" }
-                    liste.addItem(ligne)
-                }
+                for processus in visio.autres { liste.addItem(ligneVisio(processus)) }
                 autres.submenu = liste
                 sous.addItem(autres)
             }
-            sous.addItem(.separator())
-            sous.addItem(element(ChoixVisio.toutLeSon(langue), #selector(demarrerToutLeSon)))
+            return raccourcis + [item]
         } catch {
             sous.addItem(NSMenuItem(title: t(.menuListeImpossible, ["detail": "\(error)"]), action: nil, keyEquivalent: ""))
+            return [item]
         }
-        item.submenu = sous
-        return item
     }
 
     private func ligneVisio(_ l: LigneVisio) -> NSMenuItem {
@@ -223,27 +379,24 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return ligne
     }
 
-    /// Replay : les processus qui jouent en ce moment, un par PID. Un service partagé comme
-    /// `com.apple.WebKit.GPU` sert plusieurs applications : n'en prendre qu'un.
-    private func sousMenuReplay() -> NSMenuItem {
-        let item = NSMenuItem(title: t(.menuDemarrerReplay), action: nil, keyEquivalent: "")
-        let sous = NSMenu()
-        do {
-            let applications = NSWorkspace.shared.runningApplications.compactMap { a in
-                a.bundleIdentifier.map { ($0, a.localizedName ?? $0) }
-            }
-            let candidats = ChoixReplay.candidats(try ProcessusAudio.lister(), applications: applications)
-            for c in candidats {
-                let ligne = element(c.libelle, #selector(demarrerReplay))
-                ligne.representedObject = c.processus.pid
-                sous.addItem(ligne)
-            }
-            if candidats.isEmpty {
-                sous.addItem(NSMenuItem(title: t(.menuRienNeJoue), action: nil, keyEquivalent: ""))
-            }
-        } catch {
-            sous.addItem(NSMenuItem(title: t(.menuListeImpossible, ["detail": "\(error)"]), action: nil, keyEquivalent: ""))
+    private func titresDesProcessus(_ noms: [String]) -> [String] {
+        var occurrences: [String: Int] = [:]
+        return noms.map { nom in
+            let rang = occurrences[nom, default: 0] + 1
+            occurrences[nom] = rang
+            return rang == 1 ? nom : "\(nom) (\(rang))"
         }
+    }
+
+    private func sousMenuReglages() -> NSMenuItem {
+        let item = NSMenuItem(title: t(.menuReglages), action: nil, keyEquivalent: "")
+        let sous = NSMenu()
+        sous.addItem(element(t(liaison == nil ? .menuRelier : .menuChangerLiaison), #selector(relier)))
+        if liaison != nil { sous.addItem(element(t(.menuOublier), #selector(oublierLaLiaison))) }
+        sous.addItem(element(t(.menuOuvrirDossier), #selector(ouvrirDossier)))
+        let notifications = element(t(.menuNotifications), #selector(reglerNotifications))
+        notifications.subtitle = t(autorisationNotification.libelle)
+        sous.addItem(notifications)
         item.submenu = sous
         return item
     }
@@ -251,6 +404,9 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Le projet d'envoi : ceux du compte ; le compagnon n'en crée jamais.
     private func sousMenuProjet() -> NSMenuItem {
         let item = NSMenuItem(title: t(.menuProjetEnvoi), action: nil, keyEquivalent: "")
+        let choisi = projets.first { $0.id == projetChoisi }
+        let nom = choisi.map { Texte.nomDeProjet($0.nom, kind: $0.kind, langue) } ?? t(.projetNonClasse)
+        item.badge = NSMenuItemBadge(string: nom)
         let sous = NSMenu()
         let defaut = element(t(.menuProjetParDefaut), #selector(choisirProjet))
         defaut.state = projetChoisi == nil ? .on : .off
@@ -277,7 +433,7 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Tout le son du Mac et le micro : un tap global qui exclut le compagnon lui-même.
     @objc private func demarrerToutLeSon() {
-        let nom = ChoixVisio.toutLeSon(langue)
+        let nom = t(.menuToutLeSon)
         demander(nom: nom, visio: true) { [weak self] in
             self?.demarrer(nom: nom, visio: true, suivi: nil, global: true) {
                 ChoixVisio.exclusDuTout($0, pid: getpid())
@@ -300,37 +456,75 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// reprendre sur celui que l'utilisateur a choisi, sans redemander la confirmation.
     @objc private func reprendre(_ item: NSMenuItem) {
         guard let pid = item.representedObject as? Int32, let p = remplacants.first(where: { $0.pid == pid }) else { return }
-        arreter(bilanModal: false)
-        lancerReplay(pid: p.pid, nom: "\(p.nom) (PID \(p.pid))")
+        arreter(inviterAuxNotifications: false)
+        lancerReplay(pid: p.pid, nom: p.nom)
     }
 
     @objc private func arreterDepuisMenu() { arreter() }
     @objc private func choisirProjet(_ item: NSMenuItem) { projetChoisi = item.representedObject as? String }
+    @objc private func ouvrirReunions() {
+        guard let liaison else { return relier() }
+        NSWorkspace.shared.open(ClientMemoglyph.lien(adresse: liaison.adresse, projet: nil))
+    }
     @objc private func ouvrirDossier() {
         try? FileManager.default.createDirectory(at: Compagnon.dossier, withIntermediateDirectories: true)
         NSWorkspace.shared.open(Compagnon.dossier)
     }
-    @objc private func ouvrirReunion(_ item: NSMenuItem) {
-        guard let liaison, let fichier = item.representedObject as? String, let prete = pretes[fichier] else { return }
-        NSWorkspace.shared.open(ClientMemoglyph.lien(adresse: liaison.adresse, projet: prete.projet,
-                                                     reunion: prete.meetingId))
+    @objc private func agirSurCapture(_ item: NSMenuItem) {
+        guard let action = item.representedObject as? ActionCapture else { return }
+        switch action {
+        case .ouvrir(let projet, let reunion):
+            guard let liaison else { return }
+            NSWorkspace.shared.open(ClientMemoglyph.lien(adresse: liaison.adresse, projet: projet, reunion: reunion))
+        case .suivre:
+            guard let liaison else { return }
+            NSWorkspace.shared.open(ClientMemoglyph.lienSuivre(adresse: liaison.adresse))
+        case .renvoyer(let fichier):
+            guard let capture = file.captures.first(where: { $0.fichier == fichier }) else { return }
+            guard liaison != nil else { return relier() }
+            renvois[fichier] = nil
+            envoyer(capture)
+        case .montrer(let fichier):
+            guard URL(fileURLWithPath: fichier).lastPathComponent == fichier else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([Compagnon.dossier.appendingPathComponent(fichier)])
+        }
     }
     @objc private func ligneSansAction() {}
     /// Retire l'adresse et le jeton du trousseau (le service de CE compagnon : celui de l'essai reste à part).
     @objc private func oublierLaLiaison() {
         Trousseau.oublier()
+        UserDefaults.standard.set(UUID().uuidString, forKey: Self.cleLiaisonNotification)
         liaison = nil
         joignable = nil
         liaisonRefusee = false
         projets = []
-        comptes = nil
-    }
-    /// « Suivre » : la vue des traitements, dans l'interface.
-    @objc private func suivreLesTraitements() {
-        guard let liaison else { return }
-        NSWorkspace.shared.open(ClientMemoglyph.lienSuivre(adresse: liaison.adresse))
+        reinitialiserSuivi()
     }
     @objc private func quitter() { NSApp.terminate(nil) }
+
+    @objc private func reglerNotifications() {
+        notifications?.actualiser { [weak self] autorisation in
+            guard let self else { return }
+            if autorisation == .aActiver { self.expliquerNotifications() }
+            else { self.notifications?.ouvrirReglages() }
+        }
+    }
+
+    private func proposerNotificationsApresCapture() {
+        notifications?.actualiser { [weak self] autorisation in
+            guard let self, autorisation == .aActiver,
+                  !UserDefaults.standard.bool(forKey: Self.cleInvitation) else { return }
+            UserDefaults.standard.set(true, forKey: Self.cleInvitation)
+            self.expliquerNotifications()
+        }
+    }
+
+    private func expliquerNotifications() {
+        UserDefaults.standard.set(true, forKey: Self.cleInvitation)
+        if confirmer(t(.dlgNotificationsTitre), t(.dlgNotificationsTexte), t(.dlgContinuer), annuler: t(.dlgPlusTard)) {
+            notifications?.demander()
+        }
+    }
 
     // MARK: - Démarrer
 
@@ -386,8 +580,6 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.enregistreur = enregistreur
         self.moniteur = moniteur
         enCours = (nom, visio, fichier, suivi)
-        confirmation = nil
-        confirmationDe = nil
         remplacants = []
         disparuSignale = false
         etat = .enregistrement(debut: maintenant())
@@ -422,7 +614,7 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Arrêter
 
-    private func arreter(bilanModal: Bool = true) {
+    private func arreter(inviterAuxNotifications: Bool = true) {
         guard let enregistreur, let enCours else { return }
         minuterie?.invalidate()
         minuterie = nil
@@ -445,6 +637,8 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Un canal entièrement nul n'est pas un enregistrement réussi (voir memoglyph-capture) :
         // il n'est pas envoyé.
         if bilan.creteSysteme == 0 {
+            file.noter(.muette, pour: enCours.fichier.lastPathComponent)
+            enregistrerFile()
             return informer(t(.dlgMuetTitre, ["nom": enCours.cible]), t(.dlgMuet, ["duree": duree]),
                             fichier: enCours.fichier)
         }
@@ -454,30 +648,119 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let capture = Capture(fichier: enCours.fichier.lastPathComponent, visio: enCours.visio,
                               application: enCours.suivi?.nom ?? enCours.cible)
         mettreEnFile(capture)
-        let suite = t(liaison == nil ? .dlgSuiteSansLiaison : .dlgSuiteEnvoi)
-        if bilanModal {
-            informer(t(.dlgSuccesTitre, ["duree": duree]), enCours.fichier.path + "\n\n" + suite, fichier: enCours.fichier)
-        }
         envoyer(capture)
+        dessinerIcone()
+        if inviterAuxNotifications { proposerNotificationsApresCapture() }
     }
 
     // MARK: - Memoglyph
 
-    /// Santé de Memoglyph et projets du compte, à l'ouverture du menu ; servis au suivant.
+    /// Santé, projets et captures du compte, au lancement et à l'ouverture du menu.
     private func rafraichir() {
         guard let liaison else { joignable = nil; projets = []; return }
-        Liaison.sante(liaison.adresse) { ok in MainActor.assumeIsolated { self.joignable = ok } }
+        let generation = generationLiaison
+        Liaison.sante(liaison.adresse) { ok in
+            MainActor.assumeIsolated { if self.generationLiaison == generation { self.joignable = ok } }
+        }
         Liaison.projets(liaison.adresse, jeton: liaison.jeton) { resultat in
             MainActor.assumeIsolated {
+                guard self.generationLiaison == generation else { return }
                 switch resultat {
-                case .success(let liste): self.projets = liste; self.liaisonRefusee = false
+                case .success(let liste): self.projets = liste
                 case .failure(let e): if e.issue == .jetonRefuse { self.liaisonRefusee = true }
                 }
             }
         }
+        lireCaptures()
+    }
+
+    private func lireCaptures() {
+        guard let liaison, !lectureCapturesEnCours else { return }
+        releveCaptures?.cancel()
+        lectureCapturesEnCours = true
+        let generation = generationLiaison
         Liaison.comptes(liaison.adresse, jeton: liaison.jeton) { resultat in
-            MainActor.assumeIsolated { if case .success(let c) = resultat { self.comptes = c } }
+            MainActor.assumeIsolated {
+                guard self.generationLiaison == generation else { return }
+                self.lectureCapturesEnCours = false
+                defer { self.dessinerIcone() }
+                switch resultat {
+                case .success(let comptes):
+                    self.comptes = comptes
+                    self.liaisonRefusee = false
+                    self.annoncerTranscripts(comptes.captures)
+                    // La projection du serveur devient la seule source pour ces travaux, même si leur
+                    // réunion sort ensuite de l'historique ou devient indisponible.
+                    let ids = Set(comptes.captures.filter { $0.capture != nil }.map(\.id))
+                    for (fichier, travail) in self.suivis where ids.contains(travail) {
+                        self.suivis[fichier] = nil
+                        self.etats[fichier] = nil
+                        self.pretes[fichier] = nil
+                    }
+                    self.programmerReleveCaptures(apres: 3)
+                case .failure(let erreur):
+                    if erreur.issue == .jetonRefuse {
+                        self.reinitialiserSuivi()
+                        self.liaisonRefusee = true
+                    } else {
+                        self.programmerReleveCaptures(apres: 15)
+                    }
+                }
+            }
         }
+    }
+
+    private func annoncerTranscripts(_ captures: [TraitementSuivi]) {
+        guard !travauxANotifier.isEmpty else { return }
+        let titres = Dictionary(lignesCaptures().compactMap { ligne in
+            ligne.travail.map { ($0, ligne.titre) }
+        }, uniquingKeysWith: { premier, _ in premier })
+        for ligne in captures where travauxANotifier.contains(ligne.id) {
+            switch ligne.capture {
+            case .prete(let voixARefaire, _, let reunion, let projet)?:
+                travauxANotifier.remove(ligne.id)
+                if !voixARefaire, let titre = titres[ligne.id] {
+                    notifications?.annoncer(travail: ligne.id, titre: titre, reunion: reunion, projet: projet,
+                                             liaison: identifiantLiaisonNotification)
+                }
+            case .aRelancer?, .indisponible?: travauxANotifier.remove(ligne.id)
+            default: break
+            }
+        }
+    }
+
+    private func programmerReleveCaptures(apres delai: TimeInterval) {
+        let actifs = comptes?.captures.contains { ligne in
+            switch ligne.capture {
+            case .enAttente?, .transcription?, .prete(_, .redaction, _, _)?: return true
+            default: return false
+            }
+        } ?? false
+        let suivisActifs = suivis.keys.contains { fichier in
+            switch etats[fichier] {
+            case .recue?, .traitement?: return true
+            default: return false
+            }
+        }
+        guard actifs || suivisActifs else { return }
+        let releve = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.lireCaptures() }
+        }
+        releveCaptures = releve
+        DispatchQueue.main.asyncAfter(deadline: .now() + delai, execute: releve)
+    }
+
+    private func reinitialiserSuivi() {
+        generationLiaison += 1
+        lectureCapturesEnCours = false
+        releveCaptures?.cancel()
+        releveCaptures = nil
+        comptes = nil
+        suivis = [:]
+        pretes = [:]
+        travauxANotifier.removeAll()
+        let enFile = Set(file.captures.map(\.fichier))
+        etats = etats.filter { enFile.contains($0.key) }
     }
 
     @objc private func relier() {
@@ -501,10 +784,7 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alerte.window.initialFirstResponder = jeton
         switch alerte.runModal() {
         case .alertFirstButtonReturn: break
-        case .alertThirdButtonReturn:
-            Trousseau.oublier()
-            liaison = nil
-            return
+        case .alertThirdButtonReturn: return oublierLaLiaison()
         default: return
         }
         guard let url = ClientMemoglyph.adresse(adresse.stringValue) else {
@@ -525,6 +805,8 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard statut == errSecSuccess else {
                         return self.informer(self.t(.dlgTrousseauTitre), Trousseau.message(statut))
                     }
+                    self.reinitialiserSuivi()
+                    UserDefaults.standard.set(UUID().uuidString, forKey: Self.cleLiaisonNotification)
                     self.liaison = (url, secret)
                     self.liaisonRefusee = false
                     self.projets = liste
@@ -535,12 +817,6 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
-    }
-
-    /// Le geste manuel : les compteurs repartent de zéro.
-    @objc private func renvoyerALaMain() {
-        renvois.removeAll()
-        renvoyer()
     }
 
     /// Chaque capture de la file repart (une seule fois à la fois : `envoyer` ignore celle qui part déjà).
@@ -565,36 +841,44 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
         minuteries.removeValue(forKey: capture.fichier)?.cancel()
         etats[capture.fichier] = .envoi
         let projet = projetChoisi
+        let generation = generationLiaison
         Liaison.envoyer(capture, dossier: Compagnon.dossier, projet: projet,
                         adresse: liaison.adresse, jeton: liaison.jeton) { issue in
-            MainActor.assumeIsolated { self.apresEnvoi(capture, issue: issue, projet: projet) }
+            MainActor.assumeIsolated {
+                guard self.generationLiaison == generation else {
+                    // L'envoi a pu aboutir entre-temps. Ne pas l'expédier une seconde fois.
+                    self.etats[capture.fichier] = nil
+                    if Renvoi.decider(issue, renvoisFaits: 0) == .envoyee {
+                        self.file.retirer(capture.fichier)
+                        self.enregistrerFile()
+                    } else {
+                        self.etats[capture.fichier] = .nonEnvoyee(issue)
+                    }
+                    return
+                }
+                self.apresEnvoi(capture, issue: issue, projet: projet)
+            }
         }
     }
 
     private func apresEnvoi(_ capture: Capture, issue: Issue, projet: String?) {
+        defer { dessinerIcone() }
         let fichier = capture.fichier
         switch Renvoi.decider(issue, renvoisFaits: renvois[fichier] ?? 0) {
         case .envoyee:
             file.retirer(fichier)
             enregistrerFile()
             renvois[fichier] = nil
-            let nomProjet = projets.first { $0.id == projet }.map { Texte.nomDeProjet($0.nom, kind: $0.kind, langue) }
             switch issue {
             case .accepte(let travail):
-                etats[fichier] = .recue
-                // Le nom du projet vient du traitement lui-même au premier suivi (le projet par défaut du compte
-                // n'est pas dans le réglage) ; d'ici là, « Capture reçue ».
-                confirmationDe = (fichier, nomProjet)
-                confirmation = nomProjet.map { Texte.confirmation(projet: $0, autresEnCours: 0, langue) }
-                suivre(travail, fichier: fichier, projet: projet)
+                commencerSuivi(travail, fichier: fichier, projet: projet)
             case .dejaRecue(let reunion, let travail, let meetingId, let projetReunion):
                 // Le serveur l'avait déjà : pas de seconde réunion.
-                if let reunion {
-                    pretes[fichier] = (reunion, projetReunion ?? projet, meetingId)
+                if reunion != nil {
+                    pretes[fichier] = (projetReunion ?? projet, meetingId)
                     etats[fichier] = .prete(avertissements: 0)
                 } else if let travail {
-                    etats[fichier] = .recue
-                    suivre(travail, fichier: fichier, projet: projet)
+                    commencerSuivi(travail, fichier: fichier, projet: projet)
                 }
             default:
                 break
@@ -615,46 +899,46 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
             minuteries[fichier] = travail
             DispatchQueue.main.asyncAfter(deadline: .now() + apres, execute: travail)
         case .abandonner(let raison):
-            etats[fichier] = .nonEnvoyee(raison)
-            if raison == .jetonRefuse { liaisonRefusee = true }
+            if case .audioTropCourt(let minimum, let duree) = raison {
+                file.noter(.tropCourte(minimum: minimum, duree: duree), pour: fichier)
+                enregistrerFile()
+                etats[fichier] = nil
+                renvois[fichier] = nil
+            } else {
+                etats[fichier] = .nonEnvoyee(raison)
+                if raison == .jetonRefuse { liaisonRefusee = true }
+            }
         }
     }
 
-    private func effacerConfirmation(de fichier: String) {
-        guard confirmationDe?.fichier == fichier else { return }
-        confirmation = nil
-        confirmationDe = nil
+    private func commencerSuivi(_ travail: String, fichier: String, projet: String?) {
+        etats[fichier] = .recue
+        suivis[fichier] = travail
+        travauxANotifier.insert(travail)
+        suivre(travail, fichier: fichier, projet: projet)
     }
 
     private func suivre(_ travail: String, fichier: String, projet: String?) {
-        guard let liaison else { return }
+        guard let liaison, suivis[fichier] == travail else { return }
         Liaison.travail(travail, adresse: liaison.adresse, jeton: liaison.jeton) { etat in
             MainActor.assumeIsolated {
+                guard self.suivis[fichier] == travail else { return }
                 switch etat {
-                case .enCours(let progression, _, let code, let enAttente, let projetNom):
+                case .enCours(let progression, _, let code, let enAttente, _):
                     self.etats[fichier] = .traitement(progression: progression, code: code, enAttente: enAttente)
-                    // « En attente : un traitement est déjà en cours » : d'après CE traitement, pas un relevé ancien.
-                    if let c = self.confirmationDe, c.fichier == fichier {
-                        let nom = projetNom.map { Texte.nomDeProjet($0, self.langue) } ?? c.projet
-                        self.confirmationDe = (fichier, nom)
-                        if let nom {
-                            self.confirmation = Texte.confirmation(projet: nom, autresEnCours: enAttente ? 1 : 0, self.langue)
-                        }
-                    }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
                         MainActor.assumeIsolated { self.suivre(travail, fichier: fichier, projet: projet) }
                     }
-                case .fini(let reunion, let avertissements, let meetingId, let projetReunion, _):
+                case .fini(_, let avertissements, let meetingId, let projetReunion, _):
                     self.etats[fichier] = .prete(avertissements: avertissements.count)
-                    self.pretes[fichier] = (reunion, projetReunion ?? projet, meetingId)
-                    self.effacerConfirmation(de: fichier)
+                    self.pretes[fichier] = (projetReunion ?? projet, meetingId)
+                    self.lireCaptures()
                 case .echec(let raison):
                     self.etats[fichier] = .echecTraitement(raison)
-                    self.effacerConfirmation(de: fichier)
+                    self.travauxANotifier.remove(travail)
                 case .perdu(let issue):
                     self.etats[fichier] = .suiviInterrompu(issue)
                     if issue == .jetonRefuse { self.liaisonRefusee = true }
-                    self.effacerConfirmation(de: fichier)
                 }
             }
         }
@@ -666,17 +950,63 @@ final class Compagnon: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func dessinerIcone() {
         let actif = enregistreur != nil
-        icone.button?.image = NSImage(systemSymbolName: actif ? "record.circle.fill" : "waveform.circle",
-                                      accessibilityDescription: actif ? "Memoglyph — \(t(.menuEnregistrement))" : "Memoglyph")
-        icone.button?.contentTintColor = actif ? .systemRed : nil
+        let symbole: String
+        let description: String
+        let couleur: NSColor?
+        if actif {
+            symbole = "record.circle.fill"
+            description = t(.menuEnregistrement)
+            couleur = .systemRed
+        } else if let indication = indicationCaptures() {
+            symbole = indication.symbole
+            description = t(indication.libelle)
+            couleur = indication.couleur
+        } else {
+            symbole = "waveform.circle"
+            description = "Memoglyph"
+            couleur = nil
+        }
+        icone?.button?.image = NSImage(systemSymbolName: symbole, accessibilityDescription: description)
+        icone?.button?.contentTintColor = couleur
     }
 
-    private func confirmer(_ titre: String, _ texte: String, _ bouton: String) -> Bool {
+    private func indicationCaptures() -> (symbole: String, libelle: Cle, couleur: NSColor)? {
+        let distants = comptes?.captures.compactMap(\.capture) ?? []
+        let incidentDistant = distants.contains { etat in
+            switch etat {
+            case .aRelancer, .prete(true, _, _, _), .prete(_, .aRefaire, _, _): return true
+            default: return false
+            }
+        }
+        let incidentLocal = etats.values.contains { etat in
+            switch etat {
+            case .sansLiaison, .nonEnvoyee, .echecTraitement, .suiviInterrompu: return true
+            default: return false
+            }
+        }
+        if incidentDistant || incidentLocal || file.refus?.isEmpty == false || joignable == false && !file.captures.isEmpty {
+            return ("exclamationmark.circle", .menuCapturesAReprendre, .systemOrange)
+        }
+        if !file.captures.isEmpty || distants.contains(where: { etat in
+            switch etat {
+            case .enAttente, .transcription, .prete(_, .redaction, _, _): return true
+            default: return false
+            }
+        }) {
+            return ("clock", .menuCaptureEnCours, .systemBlue)
+        }
+        if distants.contains(where: { if case .prete = $0 { return true }; return false }) {
+            return ("checkmark.circle", .menuCaptureALire, .systemGreen)
+        }
+        return nil
+    }
+
+    private func confirmer(_ titre: String, _ texte: String, _ bouton: String, annuler: String? = nil) -> Bool {
         let alerte = NSAlert()
         alerte.messageText = titre
         alerte.informativeText = texte
         alerte.addButton(withTitle: bouton)
-        alerte.addButton(withTitle: t(.dlgAnnuler))
+        alerte.addButton(withTitle: annuler ?? t(.dlgAnnuler))
         NSApp.activate(ignoringOtherApps: true)
         return alerte.runModal() == .alertFirstButtonReturn
     }

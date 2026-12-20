@@ -80,10 +80,10 @@ make companion                            # depuis la racine du dépôt
 ```
 
 `make companion` compile un paquet `Memoglyph compagnon.app` (avec
-`Sources/memoglyph-compagnon/Info.plist`), le signe, le copie dans `~/Applications`, puis
-affiche la marche à suivre pour les autorisations. Deux variables :
+`Sources/memoglyph-compagnon/Info.plist`), le signe, l’installe dans `/Applications`, puis
+le montre dans le Finder. Si le dossier est inaccessible en écriture, la commande indique le repli dans `~/Applications`. Quittez le compagnon avant de le reconstruire.
 
-- `DEST` : le dossier de destination (par défaut `~/Applications`) ;
+- `DEST` choisit un dossier de destination explicite, sans repli. `OPEN_R=` laisse le Finder fermé.
 - `SIGN_IDENTITY` : une identité de signature du trousseau. Sans elle, la signature est
   **ad hoc** (`codesign -s -`) : macOS rattache les autorisations à l'empreinte du paquet,
   qui change à chaque recompilation, et peut donc **redemander le micro et le son du
@@ -96,8 +96,8 @@ paquet porte son propre nom dans ces réglages ; lancé hors du paquet
 (`.build/release/memoglyph-compagnon`), le compagnon les emprunte à l'application qui le
 lance, le Terminal par exemple.
 
-- **Démarrer en Visio** (micro et son de l'application), **en bêta, macOS seulement** :
-  - en tête, **« Appel en cours : … »** pour chaque application qui, auxiliaires compris,
+- **Enregistrer** regroupe les appels (micro et son de l’application) et les replays (son seul). Pour les appels en cours :
+  - en tête, **« Enregistrer … »** pour chaque application qui, auxiliaires compris,
     joue du son ET prend le micro (les deux peuvent venir de deux processus différents,
     comme Teams) ; un clic démarre sur elle. Sans appel, une ligne grisée invite à lancer
     l'appel puis à rouvrir le menu ;
@@ -107,13 +107,13 @@ lance, le Terminal par exemple.
   - **« Safari (son des pages web) »** vise `com.apple.WebKit.GPU`, d'où sort le son des
     pages de Safari : elle capte **toutes les pages WebKit**, y compris celles d'autres
     applications qui affichent du web avec WebKit ;
-  - les démons et processus sans application sont sous **« Autres processus… »** ;
-  - **« Tout le son du Mac »** capte tout ce qui joue, sauf le compagnon lui-même.
+  - les démons et processus sans application sont sous **« Autres applications »** ;
+  - **« Tout le son »** capte tout ce qui joue, sauf le compagnon lui-même.
 
   Le son d'un navigateur comprend **tous ses onglets** : une vidéo qui joue dans un autre
   onglet pendant l'appel serait enregistrée avec lui. Une confirmation rappelle de
   prévenir les participants et de mettre un casque.
-- **Démarrer en Replay** (son de l'application seul) : voir plus bas.
+- Si un appel est détecté, le raccourci vers cet appel apparaît en tête. **Enregistrer autre chose** donne accès aux autres appels et replays.
 - Pas d'icône dans le Dock (`LSUIElement`, politique `.accessory`).
 - Pendant l'enregistrement seulement, une **pastille flottante** : temps écoulé, niveaux
   du micro et de la visio, dernière alerte, bouton **Stop** (⌘.). Elle est exclue du
@@ -121,8 +121,7 @@ lance, le Terminal par exemple.
 - **Alertes en direct** : micro à zéro exact depuis 3 s, micro par défaut changé, micro qui
   sature (au-dessus de 0,99 ; l'écriture écrête proprement), écho (l'enveloppe du micro suit
   celle de la visio pendant 5 s). Seuils dans `CaptureCore/Surveillance.swift`.
-- **Replay** : le menu propose les processus qui jouent en ce moment, **un par PID**, avec
-  l'application parente quand elle se déduit. Un service partagé comme
+- **Replay**. Le menu propose les applications qui jouent en ce moment. Les noms identiques sont numérotés. Un service partagé comme
   `com.apple.WebKit.GPU` (le son de Safari et d'autres applications) n'est jamais pris en
   entier. Si la page est rechargée, le processus change : la pastille le signale et le menu
   propose « Reprendre sur… » le nouveau.
@@ -133,8 +132,10 @@ lance, le Terminal par exemple.
 ### Envoi à Memoglyph
 
 - **Relier** : dans Memoglyph, « Appareils », créez un jeton (`mgj_…`), puis menu du
-  compagnon > « Relier à Memoglyph… » : l'adresse de l'interface (par défaut
-  `http://127.0.0.1:8770`, qui relaie `/api`) et le jeton. Le jeton est vérifié sur la
+  compagnon > Réglages > « Relier à Memoglyph… ». Saisissez l’adresse de l’interface
+  (par défaut `http://127.0.0.1:8770`, qui relaie `/api`) et le jeton. Le menu
+  Édition donne accès à Couper, Copier, Coller et Tout sélectionner, avec
+  `⌘X`, `⌘C`, `⌘V` et `⌘A`. Le jeton est vérifié sur la
   liste des projets, puis rangé **dans le trousseau de macOS seulement** (service
   `org.memoglyph.compagnon`) : ni fichier, ni journal, ni message.
 - **Envoyer** : à l'arrêt d'une capture réussie, elle part vers `POST /api/transcribe`
@@ -150,18 +151,18 @@ lance, le Terminal par exemple.
   puis 5 min (quatre fois) : huit renvois au plus. **Arrêt immédiat** si le jeton est refusé
   (401, 403) ou si l'adresse ou le projet est inconnu (404), et sur un refus définitif
   (la demande elle-même est fautive). Après le dernier essai, le menu dit en une phrase
-  « Capture non envoyée : … » ; la capture **n'est jamais supprimée**, et « Renvoyer les
-  captures en attente » repart de zéro. Si Memoglyph avait déjà reçu la capture (réponse
-  perdue), il le dit : aucune seconde réunion n'est créée. Au démarrage, les captures restées
-  dans la file repartent seules. Le compagnon ne démarre pas Memoglyph.
-- **Messages** : en français ou en anglais selon la langue du système. Phrases courtes et
-  entières (« en attente : 2 traitements en cours », le détail au survol), progression
-  tirée des codes d'étape du serveur (« Compte-rendu en cours… »), jamais son texte libre.
-  Chaque capture « prête » ouvre sa réunion ; après l'acceptation, « Rangé dans <projet> »
-  et « Suivre » ouvrent la vue des traitements dans l'interface (`adresse/?traitements=1`).
-  La liaison s'affiche par un libellé et une forme : ● liée, ○ hors ligne, ◌ vérification.
+  « Pas encore envoyée ». « Renvoyer » relance cette capture et remet son compteur à zéro.
+  Si Memoglyph l'avait déjà reçue, aucune seconde réunion n'est créée. Les captures en file
+  repartent seules au démarrage. Un enregistrement trop court garde son WAV et le motif du
+  refus, avec les deux durées. Une capture sans son reste aussi sur disque.
+- **Messages** : en français ou en anglais selon la langue du système. Au lancement, la liste
+  Captures relit les états disponibles. Un clic sur la capture ouvre le suivi ou la réunion,
+  selon son état. Pour une capture muette ou trop courte, « Voir le fichier » la montre dans
+  le Finder.
+  Le haut du menu indique l’état de la liaison en toutes lettres. Le `!` orange dans la barre des menus signale qu’une capture demande une reprise, par exemple un envoi échoué, une transcription interrompue, des voix ou un compte rendu à refaire. La rubrique **Captures** indique l’action disponible.
   Avec le jeton d'appareil, la liste des traitements ne contient que le nombre de
   traitements en cours et **ses propres captures** : jamais le titre d'une autre réunion.
+- **Notification**. Si les notifications sont autorisées, une capture suivie dont le transcript est prêt déclenche une notification lorsqu’aucune reprise des voix n’est nécessaire. Le titre reprend celui du menu. Un clic sur la bannière ou dans le Centre de notifications ouvre la réunion. **Réglages → Notifications** donne accès à l’autorisation.
 - **Essai sur une autre instance** : la variable d'environnement
   `MEMOGLYPH_COMPAGNON_SERVICE` donne un autre nom de service du trousseau (par défaut
   `org.memoglyph.compagnon`, inchangé). Le dossier des captures (donc la file de renvoi) et

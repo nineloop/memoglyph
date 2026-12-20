@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import Optional
 
 from .diarization import SpeakerTurn
@@ -25,8 +26,27 @@ def _best_speaker(seg: Segment, turns: list[SpeakerTurn]) -> Optional[str]:
     return best
 
 
+def _petits_locuteurs(tours: list[SpeakerTurn]) -> set[str]:
+    parole: defaultdict[str, float] = defaultdict(float)
+    for tour in tours:
+        parole[tour.speaker] += tour.end - tour.start
+    total = sum(parole.values())
+    return {voix for voix, duree in parole.items() if duree < 60 and duree < 0.02 * total}
+
+
+def _voix_de_repli(segment: Segment, tours: list[SpeakerTurn]) -> str | None:
+    recouvrement = _best_speaker(segment, tours)
+    if recouvrement is not None:
+        return recouvrement
+    ecart, voisin = min(
+        ((max(tour.start - segment.end, segment.start - tour.end), tour.speaker) for tour in tours),
+        default=(float("inf"), None),
+    )
+    return voisin if ecart <= 15 else None
+
+
 def merge_speakers(
-    segments: list[Segment], turns: list[SpeakerTurn]
+    segments: list[Segment], turns: list[SpeakerTurn], *, locuteurs_retires: list[str] | None = None,
 ) -> tuple[list[Segment], dict[str, str]]:
     """Segments étiquetés « Speaker N » + mapping label brut -> label lisible.
 
@@ -44,11 +64,22 @@ def merge_speakers(
     Conséquence assumée : un locuteur diarisé qui ne remporte **aucun** segment
     est absent du mapping, donc son empreinte est écartée — l'enregistrer
     reviendrait à référencer un « Speaker N » introuvable dans le `.md`.
+
+    La règle des petits locuteurs additionne les durées des tours de pyannote.
+    Seules les phrases attribuées à une voix sous les deux seuils changent de
+    voix. `locuteurs_retires`, s'il est fourni, reçoit les labels bruts écartés
+    pour la provenance de transcription.
     """
     if not turns:
         return segments, {}
 
     raw = [_best_speaker(seg, turns) for seg in segments]
+    petits = _petits_locuteurs(turns)
+    if petits:
+        # Le témoin d'écoute départage les recouvrements égaux par ordre des tours.
+        restants = sorted((tour for tour in turns if tour.speaker not in petits),
+                          key=lambda tour: (tour.start, tour.end, tour.speaker))
+        raw = [_voix_de_repli(seg, restants) if voix in petits else voix for seg, voix in zip(segments, raw)]
 
     label_map: dict[str, str] = {}
     for speaker in raw:
@@ -64,6 +95,8 @@ def merge_speakers(
         )
         for seg, speaker in zip(segments, raw)
     ]
+    if locuteurs_retires is not None:
+        locuteurs_retires.extend(sorted(petits))
     return labeled, label_map
 
 

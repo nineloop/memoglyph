@@ -26,7 +26,10 @@ from api import mcp
 from api.jobs import JobManager
 from core import docid, library, llm, projects, rag, semantic, sensitivity
 from core.config import EMBED_DIM
+from tests.compte_rendu.donnees import reponse_structuree
 from tests.conftest import COMPTE_DE_TEST, compte_de_test
+from tests.integration.test_regeneration_job import attendre, resultat_compte_rendu
+from tests.integration.test_sensibilite_reunion import simuler_cr_openai
 
 pytestmark = pytest.mark.integration
 
@@ -63,6 +66,8 @@ class FauxMoteur:
 
     def chat_json(self, system, user, **options):
         self.requetes.append((self.name, f"{system}\n{user}"))
+        if self.name in ("mlx", "inkling") and (reponse := reponse_structuree(options.get("schema"))) is not None:
+            return reponse
         return {"units": [{"kind": "fact", "text": "Le rachat est validé.", "start": "00:00:01"}],
                 "assignments": [], "sentences": [], "sections": [], "thesis": {}, "tensions": [],
                 "faits": [], "conversation": {"type": "réunion", "summary": "s", "topics": []},
@@ -73,7 +78,7 @@ def _brancher_moteurs(monkeypatch) -> list:
     monkeypatch.setattr(semantic.embed, "embed_documents", lambda textes, **_k: [_vecteur(t) for t in textes])
     monkeypatch.setattr(semantic.embed, "embed_query", lambda t, **_k: _vecteur(t))
     requetes: list = []
-    for nom in ("mistral", "openai", "anthropic", "mlx"):
+    for nom in ("mistral", "openai", "anthropic", "mlx", "inkling"):  # compte rendu local : inkling
         monkeypatch.setitem(llm.MOTEURS, nom, FauxMoteur(nom, requetes))
     return requetes
 
@@ -132,9 +137,15 @@ def _patch_reunion(chaine, reunion: str, valeur: str):
                                   json={"sensitivity": valeur})
 
 
+# Les refus avant calcul gardent leur statut et les scénarios autorisés attendent le résultat.
+# La sensibilité et la propriété sont vérifiées sur les mêmes documents via /report/jobs.
 def _cr(chaine, nom: str, fournisseur: str):
-    return chaine["client"].post(f"/api/transcript/{nom}/report", params=_portee(chaine),
+    return chaine["client"].post(f"/api/transcript/{nom}/report/jobs", params=_portee(chaine),
                                  json={"llm_provider": fournisseur})
+
+
+def _cr_termine(chaine, nom: str, fournisseur: str) -> dict:
+    return resultat_compte_rendu(chaine["client"], _cr(chaine, nom, fournisseur))
 
 
 def _lecteur() -> mcp.Lecteur:
@@ -183,7 +194,8 @@ def _octets(chaine) -> dict:
 
 # ---------- Une transcription : montée et baisse ----------
 
-def test_une_transcription_monte_puis_baisse(chaine) -> None:
+def test_une_transcription_monte_puis_baisse(chaine, monkeypatch) -> None:
+    simuler_cr_openai(monkeypatch, chaine["requetes"])
     doc = _doc(chaine, "point.md", STD)
     _indexer()
     _concordent(chaine, doc["reunion"], STD)
@@ -199,7 +211,7 @@ def test_une_transcription_monte_puis_baisse(chaine) -> None:
     baisse = _patch_document(chaine, "point.md", STD)
     assert baisse.status_code == 200 and baisse.json() == {"name": "point.md", "sensitivity": STD}
     _concordent(chaine, doc["reunion"], STD)
-    assert _cr(chaine, "point.md", "openai").status_code == 200
+    _cr_termine(chaine, "point.md", "openai")
     assert _octets(chaine)["point.md"] == avant["point.md"], "aucun .md réécrit"
 
 
@@ -231,10 +243,11 @@ def test_plusieurs_transcriptions_de_niveaux_differents(chaine) -> None:
 
 # ---------- Ultra-confidentiel, compte rendu, puis baisse ----------
 
-def test_ultra_puis_compte_rendu_puis_baisse(chaine) -> None:
+def test_ultra_puis_compte_rendu_puis_baisse(chaine, monkeypatch) -> None:
+    simuler_cr_openai(monkeypatch, chaine["requetes"])
     doc = _doc(chaine, "rachat.md", ULTRA)
     _indexer()
-    assert _cr(chaine, "rachat.md", "mlx").status_code == 200
+    _cr_termine(chaine, "rachat.md", "mlx")
     rapports = [d for d in library.list_transcripts() if d.get("type") == "report"]
     assert len(rapports) == 1, "ancre : le compte rendu local existe"
     assert library.get_transcript(rapports[0]["name"])["meta"]["sensitivity"] == ULTRA
@@ -248,7 +261,7 @@ def test_ultra_puis_compte_rendu_puis_baisse(chaine) -> None:
         lu = chaine["client"].get(f"/api/transcript/{nom}", params=_portee(chaine)).json()
         assert lu["sensitivity_effective"] == STD, f"{nom} retient encore la réunion"
     chaine["requetes"].clear()
-    assert _cr(chaine, "rachat.md", "openai").status_code == 200
+    _cr_termine(chaine, "rachat.md", "openai")
     assert {nom for nom, _r in chaine["requetes"]} == {"openai"}
     assert _lecteur().lire_compte_rendu({"reunion": doc["reunion"]})["compte_rendu"]
     _concordent(chaine, doc["reunion"], STD)
@@ -256,20 +269,21 @@ def test_ultra_puis_compte_rendu_puis_baisse(chaine) -> None:
 
 # ---------- Changement pendant un traitement ----------
 
-def test_monter_la_reunion_pendant_un_cr_cloud_arrete_l_appel_suivant(chaine) -> None:
+def test_monter_la_reunion_pendant_un_cr_cloud_arrete_l_appel_suivant(chaine, monkeypatch) -> None:
     doc = _doc(chaine, "point.md", STD)
     _indexer()
-    moteur = llm.MOTEURS["openai"]
-    repondre = moteur.chat_json
 
-    def puis_monter(system, user, **options):
-        if not chaine["requetes"]:   # au premier appel, l'action de la réunion, pendant le travail
-            assert _patch_reunion(chaine, doc["reunion"], ULTRA).status_code == 200
-        return repondre(system, user, **options)
+    def puis_monter():
+        assert _patch_reunion(chaine, doc["reunion"], ULTRA).status_code == 200
 
-    moteur.chat_json = puis_monter
+    simuler_cr_openai(monkeypatch, chaine["requetes"], apres_premier_post=puis_monter)
+    # Une réunion rendue ultra en cours de génération doit toujours interrompre l’envoi.
+    # Le second refus se lit dans le traitement déjà déposé, après le premier appel au modèle.
     reponse = _cr(chaine, "point.md", "openai")
-    assert reponse.status_code == 403 and reponse.json()["detail"] == sensitivity.REFUS_CLOUD
+    assert reponse.status_code == 200, reponse.text
+    etat = attendre(chaine["client"], reponse.json()["job_id"])
+    assert etat["status"] == "error" and etat["error_code"] == "step.error.sendRefused"
+    assert etat["error"] == sensitivity.REFUS_CLOUD
     assert len(chaine["requetes"]) == 1, "un seul appel est parti avant le changement"
 
 
@@ -314,13 +328,14 @@ def test_l_ordre_et_le_contenu_des_versions_ne_changent_pas(chaine) -> None:
 
 # ---------- Autorisation cloud de l'ultra-confidentiel : distincte ----------
 
-def test_l_autorisation_cloud_de_l_ultra_reste_distincte_du_niveau(chaine) -> None:
+def test_l_autorisation_cloud_de_l_ultra_reste_distincte_du_niveau(chaine, monkeypatch) -> None:
+    simuler_cr_openai(monkeypatch, chaine["requetes"])
     doc = _doc(chaine, "rachat.md", STD)
     _indexer()
     assert _patch_reunion(chaine, doc["reunion"], ULTRA).status_code == 200
     assert _cr(chaine, "rachat.md", "openai").status_code == 403
     assert chaine["client"].put("/api/compte/cloud-ultra", json={"autorise": True}).status_code == 200
-    assert _cr(chaine, "rachat.md", "openai").status_code == 200, "le propriétaire l'autorise"
+    _cr_termine(chaine, "rachat.md", "openai")
     # Baisser puis remonter la réunion ne touche pas au réglage du compte.
     _patch_reunion(chaine, doc["reunion"], STD)
     _patch_reunion(chaine, doc["reunion"], ULTRA)
@@ -493,7 +508,10 @@ def test_la_migration_ne_tourne_qu_a_la_demande(chaine, capsys, monkeypatch) -> 
 # (nouvelle transcription, compte rendu importé, document regroupé), marqué plus strict à
 # sa création, relève la réunion au lieu d'être abaissé en silence.
 
-def test_un_nouveau_transcript_ultra_releve_une_reunion_baissee_puis_une_baisse_explicite_vaut(chaine) -> None:
+def test_un_nouveau_transcript_ultra_releve_une_reunion_baissee_puis_une_baisse_explicite_vaut(
+    chaine, monkeypatch,
+) -> None:
+    simuler_cr_openai(monkeypatch, chaine["requetes"])
     t1 = _doc(chaine, "point.md", STD)
     _indexer()
     assert _patch_reunion(chaine, t1["reunion"], STD).json()["sensitivity"] == STD
@@ -506,7 +524,7 @@ def test_un_nouveau_transcript_ultra_releve_une_reunion_baissee_puis_une_baisse_
     # Une nouvelle baisse explicite par sa propriétaire couvre le nouveau document : elle vaut.
     assert _patch_document(chaine, "point.md", STD).json()["sensitivity"] == STD
     _concordent(chaine, t1["reunion"], STD)
-    assert _cr(chaine, "point.md", "openai").status_code == 200
+    _cr_termine(chaine, "point.md", "openai")
 
 
 def test_un_compte_rendu_ultra_cree_apres_la_baisse_releve_la_reunion(chaine) -> None:
@@ -543,7 +561,8 @@ def test_un_document_ultra_regroupe_dans_une_reunion_baissee_la_releve(chaine) -
     assert _cr(chaine, "rachat.md", "openai").status_code == 403 and chaine["requetes"] == []
 
 
-def test_baisser_une_reunion_qui_contient_un_ancien_transcript_ultra_vaut_toujours(chaine) -> None:
+def test_baisser_une_reunion_qui_contient_un_ancien_transcript_ultra_vaut_toujours(chaine, monkeypatch) -> None:
+    simuler_cr_openai(monkeypatch, chaine["requetes"])
     v1 = _doc(chaine, "rachat-v1.md", ULTRA)
     _doc(chaine, "rachat-v2.md", STD, reunion=v1["reunion"], decalage=60)
     _indexer()
@@ -551,7 +570,7 @@ def test_baisser_une_reunion_qui_contient_un_ancien_transcript_ultra_vaut_toujou
     assert _patch_document(chaine, "rachat-v2.md", STD).json()["sensitivity"] == STD
     library.reindex()   # une réindexation ne fait pas des documents couverts des nouveaux venus
     _concordent(chaine, v1["reunion"], STD)
-    assert _cr(chaine, "rachat-v2.md", "openai").status_code == 200
+    _cr_termine(chaine, "rachat-v2.md", "openai")
 
 
 def test_un_registre_au_format_precedent_est_lu_et_la_migration_le_complete(chaine) -> None:

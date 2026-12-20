@@ -1,19 +1,19 @@
 ## In three steps
 
-### 1. Transcribe
+### 1. Transcribing a recording
 
-An audio or video file dropped on the Transcribe screen, up to 2,048 MB by default, is filed in a project and, by default, processed on the Mac.
+The Transcribe screen accepts audio and video recordings at least three minutes long. Memoglyph transcribes them locally by default and saves the results in the destination project. The default file limit is 2,048 MB.
 
 {{capture:transcrire}}
 
 ### 2. Read
 
-The transcript shows the waveform, the timestamps and, when diarization is installed, the speakers.
+The transcript shows the waveform, timestamps and speaker labels. If speaker separation fails, the meeting shows “Voices to redo” and the transcript stays available.
 
 {{capture:transcript}}
 
 ### 3. Check
 
-The report lists, according to the type of meeting, decisions, actions and open questions. The statements of the report carry timestamped citations, and a click plays the audio at that moment.
+The report is generated on demand from the meeting. Depending on the type of meeting, it lists decisions, actions and open questions. Its statements carry timestamped citations. A citation opens the audio at the quoted moment.
 
 {{capture:rapport}}

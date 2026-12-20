@@ -1,23 +1,11 @@
-"""Chaque format de transcript lu par la porte unique va jusqu'au CR et à l'ECL.
-
-Un transcript par format (`[MM:SS]`, `[75:10]`, « Nom [HH:MM:SS] », « [HH:MM:SS]
-Nom : » répété) : le CR cite des sources `[source HH:MM:SS]` que la garde a
-trouvées, l'ECL ancre ses faits sur la réplique, locuteur compris.
-
-Corpus synthétique écrit ici. Les deux modèles sont simulés : celui du CR recopie
-ce que l'extrait lui montre, comme on le lui demande ; celui de l'ECL propose la
-citation mot pour mot.
-"""
+"""Les formats de transcript acceptés ancrent les faits ECL, locuteur compris."""
 from __future__ import annotations
 
 import json
-import re
 
 import pytest
 
-from core import docid, ecl, library, llm, projects
-from core.experimental import app_report, pipeline, prompts
-from core.experimental.chunking import transcript_lines, verifier_citable
+from core import docid, ecl, library, projects
 
 pytestmark = [pytest.mark.integration]
 
@@ -41,68 +29,6 @@ FORMATS = {
 
 def _corps(format_: str) -> str:
     return PROFIL + "\n".join(FORMATS[format_][0]) + "\n"
-
-
-# ---------- Compte rendu ----------
-
-_LIGNE_CANONIQUE = re.compile(r"^(?:\*\*(?P<qui>[^*]+)\*\* )?\[(?P<ts>\d{2}:\d{2}:\d{2})\] (?P<texte>.+)$")
-INVENTEE = "Le prix de vente est fixé à 99 euros."
-
-
-def _modele_du_cr(system: str, user: str, **_options) -> dict:
-    """Recopie l'extrait : une unité par réplique, avec l'horodatage qu'il porte."""
-    if system == prompts.EXTRACT_SYSTEM:
-        unites = []
-        for ligne in user.splitlines():
-            m = _LIGNE_CANONIQUE.match(ligne.strip())
-            if m:
-                unites.append({"kind": "fact", "text": m["texte"], "start": m["ts"],
-                               "end": None, "speaker": m["qui"]})
-        return {"units": unites}
-    if system == prompts.CLASSIFY_SYSTEM:
-        ids = re.findall(r"^(g\d+) \|", user, re.MULTILINE)
-        return {"assignments": [{"id": g, "bucket": "T1"} for g in ids]}
-    if system == prompts.STRUCTURE_SYSTEM:
-        return {"source_shape": "thematic", "thesis": {}, "tensions": [], "sections": []}
-    if system == prompts.RENDER_SYSTEM:
-        unites = re.findall(r"^(g\d+) \| \w+ \| (.+)$", user, re.MULTILINE)
-        # Une phrase de plus, qui invente un chiffre : la garde doit la refuser.
-        return {"sentences": [{"text": texte, "support": [g]} for g, texte in unites]
-                + [{"text": INVENTEE, "support": [unites[0][0]]}]}
-    raise AssertionError(f"appel inattendu : {system[:40]}")
-
-
-@pytest.mark.parametrize("format_", sorted(FORMATS))
-def test_le_cr_cite_des_sources_trouvees_par_la_garde(monkeypatch, format_) -> None:
-    monkeypatch.setattr(llm, "is_available", lambda **k: True)
-    monkeypatch.setattr(llm, "modele_servi", lambda p: "modele-test")
-    monkeypatch.setattr(llm, "chat_json", _modele_du_cr)
-    corps = _corps(format_)
-    horodatages = FORMATS[format_][1]
-    meta = {"id": docid.nouveau(), "meeting_id": docid.nouveau(), "project_id": docid.nouveau(),
-            "title": "Essai", "language": "fr"}
-
-    verifier_citable(corps)
-    sortie = pipeline.run_stages("essai.md", {"meta": meta, "body": corps}, provider="mistral", seed=42)
-    contenu = app_report._assemble_app_report("essai.md", meta, "generique", sortie)
-
-    lues, valides = transcript_lines(corps)
-    etapes = sortie["diag"]["stages"]
-    assert set(horodatages) <= valides
-    assert etapes["stage2_validate"]["kept"] == len(lues)
-    assert etapes["stage2_validate"]["rejected_unsupported_ts"] == 0
-    assert etapes["stage2_validate"]["rejected_unsupported_numbers"] == 0
-    # La garde a lu les répliques : toutes rendues, l'inventée refusée.
-    assert etapes["stage6_render"]["kept_sentences"] == len(lues)
-    refusees = etapes["stage6_render"]["rejected_sentences"]
-    assert [(r["text"], r["reason"], r["missing_numbers"]) for r in refusees] == [
-        (INVENTEE, "containment", ["99"])]
-    cites = re.findall(r"\[source ([^\]]+)\]", contenu.split("<!-- memoglyph:evidence -->")[0])
-    assert len(cites) == len(lues)
-    assert set(cites) == valides
-    assert all(re.fullmatch(r"\d{2}:\d{2}:\d{2}", ts) for ts in cites)
-    assert {u["start"]: u["speaker"] for u in sortie["units"]}[horodatages[1]] == FORMATS[format_][2][1]
-    assert INVENTEE not in contenu
 
 
 # ---------- ECL ----------

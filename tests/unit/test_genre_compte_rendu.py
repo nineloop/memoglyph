@@ -211,31 +211,6 @@ def test_la_version_du_classifieur_change_avec_son_comportement() -> None:
     assert provenance.GENRE_CLASSIFIER_VERSION == 2
 
 
-# ---------- 6. le compte rendu expose le détail, jamais dans le front matter ----------
-
-def test_le_compte_rendu_garde_le_detail_dans_son_diagnostic_et_pas_dans_le_document(monkeypatch, tmp_path) -> None:
-    from core import report as report_mod
-    from core.experimental import app_report
-    from tests.unit.test_cr_rubriques import _meta, _sortie
-    item = {"meta": {**_meta(), "language": "fr"}, "body": "## Transcript\n\n**Alice** [00:00:10] bonjour\n"}
-    monkeypatch.setattr(app_report.library, "get_transcript", lambda name: item)
-    monkeypatch.setattr(app_report.library, "envoi_du_document", lambda name, meta: None)
-    monkeypatch.setattr(app_report.library, "transcript_path", lambda name: None)
-    monkeypatch.setattr(app_report.library, "sync_file", lambda chemin: None)
-    monkeypatch.setattr(app_report.sensitivity, "controler", lambda envoi, local: False)
-    monkeypatch.setattr(app_report.writer_md, "OUTPUT_DIR", tmp_path)
-    monkeypatch.setattr(app_report.semantic, "index_name", lambda name: 0)
-    monkeypatch.setattr(app_report._pipeline, "run_stages", lambda *a, **k: _sortie())
-
-    def classer(corps, langue, **k):
-        k["detail"].update({"source": "modele", "brut": "MARQUE-BRUTE-DU-MODELE"})
-        return "projet"
-    monkeypatch.setattr(report_mod, "classify_genre", classer)
-    resultat = app_report.make_local_report("m.md", provider="mlx")
-    assert resultat["generation"]["classifieur"] == {"source": "modele", "brut": "MARQUE-BRUTE-DU-MODELE"}
-    assert "MARQUE-BRUTE-DU-MODELE" not in resultat["content"]
-
-
 def test_un_profil_de_type_workshop_donne_projet_sans_interroger_le_modele(modele) -> None:
     """24 des 44 profils AMI mesurés disent « workshop » : ce sont des réunions de conception."""
     modele["reponse"] = "analyse_sportive"

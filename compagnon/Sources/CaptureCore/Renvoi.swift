@@ -42,7 +42,7 @@ public enum Renvoi {
         switch issue {
         case .accepte, .dejaRecue:
             return .envoyee
-        case .jetonRefuse, .introuvable:
+        case .jetonRefuse, .introuvable, .audioTropCourt:
             return .abandonner(issue)
         case .injoignable:
             cause = .injoignable

@@ -61,7 +61,7 @@ def probe_duration(src: Path) -> float:
         return 0.0
 
 
-def to_wav16k(src: Path, cache_dir: Path = CACHE_DIR) -> Path:
+def to_wav16k(src: Path, cache_dir: Path = CACHE_DIR, *, atomique: bool = False) -> Path:
     """Convertit `src` (audio OU vidéo) en WAV 16 kHz mono.
 
     Retourne le chemin du WAV temporaire dans `cache_dir`. Le nom inclut un
@@ -78,6 +78,7 @@ def to_wav16k(src: Path, cache_dir: Path = CACHE_DIR) -> Path:
     if out_path.exists():
         return out_path  # déjà extrait pour cette source
 
+    provisoire = out_path.with_suffix(".wav.part") if atomique else out_path
     cmd = [
         "ffmpeg",
         "-i", str(src),
@@ -85,18 +86,20 @@ def to_wav16k(src: Path, cache_dir: Path = CACHE_DIR) -> Path:
         "-ar", str(SAMPLE_RATE),  # 16 kHz
         "-vn",                  # ignore la vidéo
         "-f", "wav",
-        str(out_path),
+        str(provisoire),
         "-y",                   # écrase
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         # Dernières lignes de stderr = message ffmpeg pertinent
         tail = "\n".join(proc.stderr.strip().splitlines()[-4:])
-        out_path.unlink(missing_ok=True)
+        provisoire.unlink(missing_ok=True)
         raise MediaError(
             f"Échec de l'extraction audio pour '{src.name}'.\n"
             f"(Fichier sans piste audio ? corrompu ?)\nffmpeg :\n{tail}"
         )
+    if atomique:
+        provisoire.replace(out_path)
     return out_path
 
 

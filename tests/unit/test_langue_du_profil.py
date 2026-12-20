@@ -9,6 +9,8 @@ modèle : on lit le prompt que `analyze` envoie vraiment.
 """
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from core import profiling
@@ -73,3 +75,17 @@ def test_une_autre_langue_a_sa_directive_en_tete_et_en_fin(monkeypatch) -> None:
     assert user.startswith(profiling._LANG_DIRECTIVE["es"])
     assert user.rstrip().splitlines()[-1] == profiling._LANG_DIRECTIVE["es"]
     assert "Analyse cette conversation" not in user
+
+
+# Le « ton » de chaque locuteur était demandé au modèle, puis jeté : le document ne l'écrit plus depuis la v1.3.0
+# (`core/writer_md.py`). Des jetons demandés pour rien, retirés de l'invite.
+TON = re.compile(r"\b(tone|ton|tono|tom|toon)\b", re.IGNORECASE)
+
+
+@pytest.mark.parametrize("langue", ["fr", "en"])
+def test_l_invite_du_profil_ne_demande_plus_de_ton(monkeypatch, langue) -> None:
+    user = _envoye(monkeypatch, langue)["user"]
+    assert TON.search(user) is None
+    assert '"role"' in user and '"key_points"' in user          # le rôle et les points clés restent demandés
+    assert all(TON.search(directive) is None for directive in profiling._LANG_DIRECTIVE.values())
+

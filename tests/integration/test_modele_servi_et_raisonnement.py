@@ -127,15 +127,6 @@ def test_le_detail_lu_de_l_execution_porte_le_modele_servi(nomme, monkeypatch, u
     assert detail["calls"][0]["model_servi"] == "vendeur/servi"
 
 
-def test_le_compte_rendu_dit_les_modeles_servis_dans_sa_provenance_et_pas_quand_il_n_y_en_a_pas() -> None:
-    from core.experimental import app_report
-    from tests.unit.test_local_report_seam import _meta, _synthetic_out
-    avec = app_report._assemble_app_report("m.md", _meta(), "generique", _synthetic_out(), modeles_servis=["v/a", "v/b"])
-    sans = app_report._assemble_app_report("m.md", _meta(), "generique", _synthetic_out())
-    assert "models_served:" in avec and "v/a" in avec and "v/b" in avec
-    assert "models_served" not in sans
-
-
 # ---------- G3 : le paramètre de raisonnement documenté, envoyé par OpenRouter seulement ----------
 
 def _corps_envoye(service) -> dict:
@@ -163,37 +154,42 @@ def test_le_parametre_vient_du_profil_et_aucun_autre_champ_inconnu_n_est_envoye(
     assert set(_corps_envoye(service)) == {"model", "messages", "temperature", "stream", "reasoning"}
 
 
-# ---------- G2 : du transport au document, par le VRAI chemin make_local_report ----------
+# ---------- G2 : du transport au document structuré ----------
 
-def test_le_compte_rendu_ecrit_dit_le_modele_qui_a_repondu(monkeypatch, tmp_path, isolated_stores, nomme) -> None:
-    """Bout en bout : un appel réel du moteur nommé (transport simulé) pendant `run_stages` pose le modèle servi dans l'exécution ;
-    `make_local_report` l'écrit dans le front matter du document produit (`models_served`)."""
-    from core import report as report_mod
-    from core.experimental import app_report
-    from tests.unit.test_cr_fiabilite import _meta, _rendu, _sortie
+@pytest.mark.parametrize("modele_reel", ["vendeur/modele-reel:free", None])
+def test_le_compte_rendu_ecrit_dit_le_modele_qui_a_repondu(
+    monkeypatch, tmp_path, isolated_stores, nomme, modele_reel,
+) -> None:
+    from core import compte_rendu, library, report as report_mod, semantic
+    from tests.compte_rendu.donnees import reponse_structuree
+    from tests.unit.test_cr_fiabilite import _meta, _rendu
+
     source = tmp_path / "essai.md"
     source.write_text("---\ntitle: Essai\n---\n\n" + _rendu(diarise=False, horodatage=True), encoding="utf-8")
     item = {"meta": _meta(), "body": source.read_text(encoding="utf-8")}
-    sortie = _sortie({"g1": "T1"}, [{"theme": "T1", "label": "Prix", "unit_count": 1,
-                                      "sentences": [{"text": "Prix fixé.", "support": ["g1"]}]}])
-    sortie["diag"]["totals"].update(kept_sentences=1)
-    service = Service({"model": "vendeur/modele-reel:free", "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+    schema = compte_rendu.schema_json(compte_rendu.charger_gabarit("generique"))
+    reponse = {
+        "choices": [{"message": {"content": json.dumps(reponse_structuree(schema))}, "finish_reason": "stop"}],
+    }
+    if modele_reel is not None:
+        reponse["model"] = modele_reel
+    service = Service(reponse)
     _pret(monkeypatch, nomme, service, modele="openrouter/free")
+    monkeypatch.setattr(library, "get_transcript", lambda name: item)
+    monkeypatch.setattr(library, "transcript_path", lambda name: source)
+    monkeypatch.setattr(library, "sync_file", lambda path: None)
+    monkeypatch.setattr(semantic, "index_name", lambda name: 0)
 
-    def _etapes(*a, **k):
-        llm.chat("s", "u", provider="openrouter", envoi=None)
-        return sortie
-    monkeypatch.setattr(app_report.library, "get_transcript", lambda name: item)
-    monkeypatch.setattr(app_report.library, "transcript_path", lambda name: source)
-    monkeypatch.setattr(app_report.library, "sync_file", lambda path: None)
-    monkeypatch.setattr(app_report.semantic, "index_name", lambda name: 0)
-    monkeypatch.setattr(app_report._pipeline, "run_stages", _etapes)
-    monkeypatch.setattr(report_mod, "classify_genre", lambda *a, **k: "projet")
+    resultat = report_mod.generate_report(source.name, provider="openrouter")
 
-    resultat = app_report.make_local_report("essai.md", provider="openrouter")
-
-    texte = (tmp_path / resultat["name"]).read_text(encoding="utf-8")
-    assert "models_served:" in texte and "vendeur/modele-reel:free" in texte
+    meta, _ = library._split_frontmatter((tmp_path / resultat["name"]).read_text(encoding="utf-8"))
+    assert json.loads(service.requetes[0].content)["model"] == "openrouter/free"
+    assert len(service.requetes) == 1
+    assert meta["pipeline"]["llm"]["model"] == "openrouter/free"
+    if modele_reel is None:
+        assert "models_served" not in meta
+    else:
+        assert meta["models_served"] == [modele_reel]
 
 
 def test_une_usage_db_d_avant_la_tranche_g_est_mise_a_niveau_et_garde_ses_lignes(nomme, monkeypatch, usage_db) -> None:

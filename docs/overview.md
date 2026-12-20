@@ -8,11 +8,11 @@ An open-source app for meeting transcripts and reports. It turns an audio or vid
 
 ## Does it send meetings to the cloud?
 
-Not by default. By default, Whisper transcribes on the Mac and a local MLX language model writes the reports. Semantic search always uses a local embedding model. An online provider is used only if it is chosen. There is no telemetry. Nothing leaves the machine except calls to the chosen providers and, on first use, model downloads from Hugging Face.
+By default, Cohere transcribes locally and Inkling writes the reports. Whisper is available as another local transcription option. Semantic search runs locally, and the Assistant defaults to a local model. An online provider is used only if it is chosen. There is no telemetry. Nothing leaves the machine except calls to the chosen providers and, on first use, model downloads from Hugging Face.
 
 ## How can a report be checked against the recording?
 
-Each statement kept in a report carries a citation verified in the transcript. A click plays the audio at that second. A citation is a landmark for checking, not a proof: the check confirms that the quote is in the transcript at that timestamp, but the transcript itself can be wrong.
+Timestamped citations link to the recording. The transcript or the timestamp can be wrong, so the linked audio is where the passage can be checked.
 
 ## Does a bot join the call?
 
@@ -28,7 +28,10 @@ It is designed for, and tested on, a Mac with Apple Silicon.
 
 ## Can it identify speakers?
 
-Yes, with diarization, which needs a separate installation and a Hugging Face token.
+Memoglyph attempts to separate speakers as part of transcription. Local speaker
+separation needs a separate installation and a Hugging Face token. If separation
+is unavailable or fails, the transcript stays readable. You can retry from the
+meeting while the original recording or its lossless copy is still available.
 
 ## Can a team use it?
 
@@ -40,7 +43,7 @@ Each meeting carries one sensitivity label. A document labelled ultra-confidenti
 
 ## Which online providers can be added?
 
-Mistral, OpenAI, Anthropic, OpenRouter or Groq, or any service in the OpenAI format through the `compatible` provider. Mistral can also transcribe, with Voxtral.
+OVHcloud AI Endpoints, Mistral, OpenAI, Anthropic, OpenRouter, Groq and services in the OpenAI format through the `compatible` provider can be configured. Adding a file uses local transcription by default. Open the meeting to request a report. API clients can still explicitly select Voxtral for transcription.
 
 A model that the service marks as free (for OpenRouter, an identifier ending in `:free`, or the `openrouter/free` router) never receives an ultra-confidential document, even when the owner has allowed online providers. Free models also have daily quotas, described in [local-et-en-ligne.md](local-et-en-ligne.md).
 

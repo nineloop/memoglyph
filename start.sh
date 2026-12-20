@@ -49,7 +49,13 @@ BASE="${MEMOGLYPH_PORT_BASE:-8770}"
 # processus vivent ; ce plafond ne sert que contre un démarrage bloqué.
 ATTENTE_S="${MEMOGLYPH_ATTENTE_S:-900}"
 
+pid_actif () { [ -f "$1" ] && kill -0 "$(cat "$1" 2>/dev/null)" 2>/dev/null; }
+
 preflight () {
+  if [ ! -d ui/node_modules ] && ! pid_actif .memoglyph-ui.pid; then
+    echo '❌ Les dépendances de l’interface manquent. Pour les installer, lance `npm --prefix ui ci`, puis relance `./start.sh`.' >&2
+    exit 1
+  fi
   if ! "$PYTHON" -c 'import fastapi, uvicorn, sqlite_vec, httpx' 2>/dev/null; then
     echo "❌ Dépendances introuvables pour l'interpréteur choisi."
     echo "   Interpréteur : $("$PYTHON" -c 'import sys; print(sys.executable, sys.version.split()[0])' 2>/dev/null || echo "$PYTHON (illisible)")"
@@ -58,8 +64,8 @@ preflight () {
       echo "   ou explicitement :  PYTHON=.venv/bin/python $0"
     else
       echo "   Aucun .venv dans le projet. Crée-le :"
-      echo "     uv sync --locked"
-      echo "   (sans uv :  python3.11 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt)"
+      echo "     uv sync --locked --group diar"
+      echo "   (sans uv :  python3.11 -m venv .venv && .venv/bin/python -m pip install -r requirements-diar.txt)"
     fi
     exit 1
   fi
@@ -83,7 +89,7 @@ port_busy () { lsof -ti:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 pile_en_marche () {
   local pidf
   for pidf in .memoglyph-api.pid .memoglyph-ui.pid; do
-    if [ -f "$pidf" ] && kill -0 "$(cat "$pidf" 2>/dev/null)" 2>/dev/null; then return 0; fi
+    if pid_actif "$pidf"; then return 0; fi
   done
   return 1
 }
@@ -119,7 +125,7 @@ export MEMOGLYPH_UI_PORT="$UI_PORT" MEMOGLYPH_API_PORT="$API_PORT" MEMOGLYPH_UI_
 
 start_bg () {  # nom, port, pidfile, logfile, commande...
   local name="$1" port="$2" pidf="$3" logf="$4"; shift 4
-  if [ -f "$pidf" ] && kill -0 "$(cat "$pidf" 2>/dev/null)" 2>/dev/null; then
+  if pid_actif "$pidf"; then
     echo "⚠️  $name tourne déjà (PID $(cat "$pidf"))"; return 0
   fi
   rm -f "$pidf"

@@ -1,21 +1,21 @@
 /**
  * La sensibilité retenue par le compte : « Retenir » la garde SEULEMENT quand elle est plus stricte que le défaut de l'instance
  * (elle ne l'abaisse jamais) ; à l'ouverture, la plus stricte des deux s'applique, une ligne le dit, et le compte n'est jamais
- * réécrit à la lecture. Un ultra-confidentiel retenu grise « En ligne » comme n'importe quel ultra-confidentiel choisi.
+ * réécrit à la lecture. La transcription d’un document ultra-confidentiel reste locale.
  */
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { AppConfig, ReglagesTraitement } from '../api'
-import { getReglagesTraitement, setReglagesTraitement, streamJob, submitTranscribe } from '../api'
+import { getReglagesTraitement, retenirReglagesTranscription, streamJob, submitTranscribe } from '../api'
 import { LangProvider } from '../components/LangProvider'
 import { TranscribePanel } from '../components/TranscribePanel'
 
 vi.mock('../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api')>()
   return {
-    ...actual, submitTranscribe: vi.fn(), streamJob: vi.fn(), getReglagesTraitement: vi.fn(), setReglagesTraitement: vi.fn(),
+    ...actual, submitTranscribe: vi.fn(), streamJob: vi.fn(), getReglagesTraitement: vi.fn(), retenirReglagesTranscription: vi.fn(),
   }
 })
 
@@ -48,7 +48,7 @@ beforeEach(() => {
   vi.mocked(submitTranscribe).mockReset().mockResolvedValue('job-1')
   vi.mocked(streamJob).mockReset().mockImplementation(() => vi.fn())
   vi.mocked(getReglagesTraitement).mockReset().mockResolvedValue({ reglages: null })
-  vi.mocked(setReglagesTraitement).mockReset().mockImplementation((async (r: ReglagesTraitement) => ({ reglages: r })) as never)
+  vi.mocked(retenirReglagesTranscription).mockReset().mockResolvedValue(undefined)
 })
 
 describe('« Retenir » et la sensibilité', () => {
@@ -56,43 +56,43 @@ describe('« Retenir » et la sensibilité', () => {
     monter()
     await userEvent.selectOptions(choixSensibilite(), 'confidential')
     await retenir()
-    await waitFor(() => expect(setReglagesTraitement).toHaveBeenCalledTimes(1))
-    expect(vi.mocked(setReglagesTraitement).mock.calls[0][0]).toMatchObject({ sensibilite: 'confidential' })
+    await waitFor(() => expect(retenirReglagesTranscription).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(retenirReglagesTranscription).mock.calls[0][0]).toMatchObject({ sensibilite: 'confidential' })
   })
 
   it('l\'ultra-confidentiel est écrit aussi', async () => {
     monter()
     await userEvent.selectOptions(choixSensibilite(), 'ultra_confidential')
     await retenir()
-    await waitFor(() => expect(setReglagesTraitement).toHaveBeenCalledTimes(1))
-    expect(vi.mocked(setReglagesTraitement).mock.calls[0][0]).toMatchObject({ sensibilite: 'ultra_confidential' })
+    await waitFor(() => expect(retenirReglagesTranscription).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(retenirReglagesTranscription).mock.calls[0][0]).toMatchObject({ sensibilite: 'ultra_confidential' })
   })
 
   it('une sensibilité égale au défaut n\'est pas écrite : la clé est absente, pas vide', async () => {
     monter()
     await retenir()
-    await waitFor(() => expect(setReglagesTraitement).toHaveBeenCalledTimes(1))
-    expect('sensibilite' in vi.mocked(setReglagesTraitement).mock.calls[0][0]).toBe(false)
+    await waitFor(() => expect(retenirReglagesTranscription).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(retenirReglagesTranscription).mock.calls[0][0]).not.toHaveProperty('sensibilite')
   })
 
   it('un défaut « confidentiel » : retenir « confidentiel » (égal) ou « public » (en dessous) n\'écrit rien pour ce champ', async () => {
     monter('confidential')
     await retenir()
-    await waitFor(() => expect(setReglagesTraitement).toHaveBeenCalledTimes(1))
-    expect('sensibilite' in vi.mocked(setReglagesTraitement).mock.calls[0][0]).toBe(false)
+    await waitFor(() => expect(retenirReglagesTranscription).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(retenirReglagesTranscription).mock.calls[0][0]).not.toHaveProperty('sensibilite')
 
     await userEvent.selectOptions(choixSensibilite(), 'standard')
     await retenir()
-    await waitFor(() => expect(setReglagesTraitement).toHaveBeenCalledTimes(2))
-    expect('sensibilite' in vi.mocked(setReglagesTraitement).mock.calls[1][0]).toBe(false)
+    await waitFor(() => expect(retenirReglagesTranscription).toHaveBeenCalledTimes(2))
+    expect(vi.mocked(retenirReglagesTranscription).mock.calls[1][0]).not.toHaveProperty('sensibilite')
   })
 
   it('un défaut « confidentiel » : retenir « ultra-confidentiel » (plus strict) est écrit', async () => {
     monter('confidential')
     await userEvent.selectOptions(choixSensibilite(), 'ultra_confidential')
     await retenir()
-    await waitFor(() => expect(setReglagesTraitement).toHaveBeenCalledTimes(1))
-    expect(vi.mocked(setReglagesTraitement).mock.calls[0][0]).toMatchObject({ sensibilite: 'ultra_confidential' })
+    await waitFor(() => expect(retenirReglagesTranscription).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(retenirReglagesTranscription).mock.calls[0][0]).toMatchObject({ sensibilite: 'ultra_confidential' })
   })
 })
 
@@ -113,7 +113,7 @@ describe('à l\'ouverture', () => {
     vi.mocked(getReglagesTraitement).mockResolvedValue(retenus({ sensibilite: 'confidential' }))
     monter()
     await waitFor(() => expect(choixSensibilite().value).toBe('confidential'))
-    expect(setReglagesTraitement).not.toHaveBeenCalled()
+    expect(retenirReglagesTranscription).not.toHaveBeenCalled()
   })
 
   it('le défaut relevé au-dessus du choix retenu gagne : la sensibilité est celle du défaut, sans ligne', async () => {
@@ -123,7 +123,7 @@ describe('à l\'ouverture', () => {
     await new Promise((fin) => setTimeout(fin, 0))
     expect(choixSensibilite().value).toBe('ultra_confidential')
     expect(screen.queryByText(/Sensibilité retenue pour votre compte/)).not.toBeInTheDocument()
-    expect(setReglagesTraitement).not.toHaveBeenCalled()                               // le compte n'est pas réécrit
+    expect(retenirReglagesTranscription).not.toHaveBeenCalled()                               // le compte n'est pas réécrit
   })
 
   it('une sensibilité retenue qui ne dépasse plus le défaut (égale ou en dessous) ne s\'applique pas, sans ligne', async () => {
@@ -164,29 +164,15 @@ describe('à l\'ouverture', () => {
 })
 
 describe('un ultra-confidentiel retenu', () => {
-  it('grise « En ligne » et laisse le local, comme un ultra-confidentiel choisi à la main', async () => {
-    vi.mocked(getReglagesTraitement).mockResolvedValue(retenus({ sensibilite: 'ultra_confidential' }))
-    monter()
-    await waitFor(() => expect(choixSensibilite().value).toBe('ultra_confidential'))
-    const groupe = screen.getByRole('group', { name: 'Où traiter' })
-    expect(within(groupe).getByText(/Local uniquement/)).toBeInTheDocument()
-    await userEvent.click(within(groupe).getByRole('button', { name: /^En ligne/ }))
-    expect(within(groupe).getByRole('radio', { name: /OpenAI/ })).toBeDisabled()
-    expect(within(groupe).getByRole('radio', { name: /MLX/ })).toBeChecked()
-  })
-
   it('même avec un fournisseur en ligne retenu, l\'ultra-confidentiel retenu reste local (rien de réécrit)', async () => {
     vi.mocked(getReglagesTraitement).mockResolvedValue(retenus({ fournisseur: 'openai', sensibilite: 'ultra_confidential' }))
     monter()
     await waitFor(() => expect(choixSensibilite().value).toBe('ultra_confidential'))
     await new Promise((fin) => setTimeout(fin, 0))
-    const groupe = screen.getByRole('group', { name: 'Où traiter' })
-    expect(within(groupe).getByRole('radio', { name: /MLX/ })).toBeChecked()
-    // Le fournisseur en ligne retenu n'a JAMAIS été appliqué, même un instant : « En ligne » n'est pas ouvert de lui-même.
-    expect(within(groupe).getByRole('button', { name: /^En ligne/ })).toHaveAttribute('aria-expanded', 'false')
     await userEvent.click(screen.getByRole('button', { name: 'Lancer la transcription' }))
     await waitFor(() => expect(submitTranscribe).toHaveBeenCalled())
-    expect(vi.mocked(submitTranscribe).mock.calls[0][1]).toMatchObject({ llm_provider: 'mlx', sensitivity: 'ultra_confidential' })
-    expect(setReglagesTraitement).not.toHaveBeenCalled()
+    expect(vi.mocked(submitTranscribe).mock.calls[0][1]).toMatchObject({ audioSurCeMac: true, sensitivity: 'ultra_confidential' })
+    expect(vi.mocked(submitTranscribe).mock.calls[0][1]).not.toHaveProperty('llm_provider')
+    expect(retenirReglagesTranscription).not.toHaveBeenCalled()
   })
 })

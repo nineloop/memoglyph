@@ -7,8 +7,8 @@
 	<key>CFBundleName</key>
 	<string>memoglyph-capture</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Memoglyph enregistre votre micro pendant une visio, à votre demande, pour la transcrire sur ce Mac.</string>
+	<string>Memoglyph enregistre votre micro pendant une visio, à votre demande, pour la transcrire en local.</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Memoglyph enregistre le son de l'application de visio choisie, à votre demande, pour la transcrire sur ce Mac.</string>
+	<string>Memoglyph enregistre le son de l’application de visio choisie, à votre demande, pour la transcrire en local.</string>
 </dict>
 </plist>

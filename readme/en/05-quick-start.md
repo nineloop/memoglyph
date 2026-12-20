@@ -4,15 +4,17 @@ The requirements are a Mac with Apple Silicon and Homebrew, Python 3.11 with [uv
 
 ```bash
 brew install uv ffmpeg
-uv sync --locked
+uv sync --locked --group diar
 npm --prefix ui ci
 cp .env.example .env
 ./start.sh
 ```
 
-The app opens at [http://127.0.0.1:8770](http://127.0.0.1:8770). If that port is taken, `./start.sh` picks the next free pair and prints the address. Models are downloaded on first use.
+The app opens at [http://127.0.0.1:8770](http://127.0.0.1:8770). If that port is taken, `./start.sh` picks the next free pair and prints the address. Hugging Face models are stored in the Hugging Face cache on first use.
 
 The app stops with `./stop.sh`; a running job makes it refuse and name the job, and `--forcer` stops it anyway.
+
+In a clone that has `./update.sh`, the script stops Memoglyph, makes a backup, installs dependencies for the latest published version and restarts. `./update.sh --a-blanc` shows the plan. The first update from v1.3.1 or from a source archive is explained in [docs/installation.md](docs/installation.md), in French.
 
 On first launch, `./start.sh` prints a one-time installation code. The app then shows a single screen to create the administrator account, and the administrator creates the other accounts.
 

@@ -14,6 +14,21 @@ from core import config, diarization
 pytestmark = pytest.mark.unit
 
 
+@pytest.mark.parametrize("chargeur", [diarization.load_pipeline, diarization._modele_empreinte])
+def test_pyannote_absent_indique_le_groupe_et_l_acces_au_modele(monkeypatch, chargeur):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "pyannote.audio", None)
+    monkeypatch.setattr(diarization, "_MODELE_EMPREINTE", None)
+
+    with pytest.raises(diarization.DiarizationError) as erreur:
+        chargeur("jeton-factice")
+
+    message = str(erreur.value)
+    assert "uv sync --locked --group diar" in message
+    assert "Hugging Face" in message and "HF_TOKEN" in message and ".env" in message
+
+
 def test_le_token_du_env_est_charge_a_la_demande(tmp_path, monkeypatch):
     monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.setattr(config, "HF_TOKEN", None)
@@ -93,3 +108,37 @@ def test_la_telemetrie_de_pyannote_est_coupee_aux_deux_chargements_meme_si_elle_
         diarization._modele_empreinte("jeton")
 
     assert vu == {"pipeline": "false", "empreinte": "false"}
+
+
+def test_le_modele_de_diarisation_en_cache_se_charge_depuis_son_dossier_local(monkeypatch) -> None:
+    """Avec l'identifiant du dépôt, `from_pretrained` interrogeait le Hub à chaque chargement, modèle en cache compris.
+    En cache : le dossier local, et le dépôt n'est jamais nommé ; absent du cache : le Hub, comme au premier usage."""
+    import sys
+    import types
+
+    from core import diarization
+
+    dossier = {"valeur": "/cache/snapshots/abc"}
+
+    def snapshot_download(modele, local_files_only=False):
+        assert local_files_only is True                 # jamais de réseau pour le trouver
+        if dossier["valeur"] is None:
+            raise OSError("absent du cache")
+        return dossier["valeur"]
+
+    faux_hub = types.ModuleType("huggingface_hub")
+    faux_hub.snapshot_download = snapshot_download
+    monkeypatch.setitem(sys.modules, "huggingface_hub", faux_hub)
+    sources: list[tuple[str, dict]] = []
+
+    def charger(source, **options):
+        sources.append((source, options))
+        return "pipeline"
+
+    assert diarization._depuis_le_cache_d_abord(charger, token="t", subfolder="embedding") == "pipeline"
+    assert sources == [("/cache/snapshots/abc", {"token": "t", "subfolder": "embedding"})]
+
+    sources.clear()
+    dossier["valeur"] = None
+    diarization._depuis_le_cache_d_abord(charger, token="t")
+    assert sources == [(diarization.DIARIZATION_MODEL, {"token": "t"})]

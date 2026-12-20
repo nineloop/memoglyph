@@ -8,6 +8,8 @@
 	<string>Memoglyph</string>
 	<key>CFBundleName</key>
 	<string>Memoglyph compagnon</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>fr</string>
 	<key>CFBundleExecutable</key>
 	<string>memoglyph-compagnon</string>
 	<key>CFBundlePackageType</key>
@@ -19,8 +21,8 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Memoglyph enregistre votre micro pendant une visio, à votre demande, pour la transcrire sur ce Mac.</string>
+	<string>Le compagnon enregistre votre voix à votre demande pendant un appel pour que Memoglyph puisse la transcrire.</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Memoglyph enregistre le son de l'application de visio choisie, à votre demande, pour la transcrire sur ce Mac.</string>
+	<string>Le compagnon enregistre le son des applications à votre demande pour que Memoglyph puisse le transcrire.</string>
 </dict>
 </plist>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { Icon } from './Icon'
 import { createPortal } from 'react-dom'
 
 import { creerJeton, listerJetons, retirerJeton, type JetonAppareil } from '../api'
@@ -124,7 +125,7 @@ export function BoutonAppareils() {
   return (
     <>
       <button type="button" className="chip auth-logout" onClick={() => setOuvert(true)}>
-        {t('devices.open')}
+        <Icon name="devices" /> {t('devices.open')}
       </button>
       {/* Rendu dans `document.body`, comme « Comptes » : la barre du haut crée
           un contexte d'empilement qui piégerait un calque en position fixe. */}

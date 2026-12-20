@@ -1,0 +1,39 @@
+# Gabarit de compte rendu. Les rubriques sans éléments peuvent rester vides.
+id: entretien_embauche
+version: 2
+langue: fr
+genre: entretien_embauche
+description: "Entretien d'embauche : une personne est évaluée pour un poste."
+
+consigne: >-
+  Tu rédiges le compte rendu d'un entretien d'embauche en français, à partir de sa transcription horodatée
+  (une ligne par réplique, au format [hh:mm:ss] S1 : texte ; la transcription automatique contient des erreurs de mots ;
+  chaque ligne porte l'étiquette de son locuteur (S1, S2…), qui n'est pas un prénom). Réponds en JSON selon le schéma, une rubrique par question :
+  {questions}
+  Règles : (1) chaque élément porte l'horodatage exact (hh:mm:ss) de la ligne où il est dit, recopié tel quel ;
+  (2) n'écris que ce que la transcription dit ; (3) si la réponse à une question est « aucun », laisse la liste vide ;
+  (4) le résumé fait 5 à 8 phrases ;
+  (5) n'émets aucune appréciation sur la candidature ni sur la personne : rapporte seulement ce qui est dit.
+
+resume: true
+rubriques:
+  - id: poste
+    titre: Poste et contexte
+    question: "De quel poste et de quel contexte s'agit-il, si c'est dit ?"  # templates.py, entretien_embauche, fr[0]
+    champs: [texte, horodatage]
+  - id: parcours
+    titre: Parcours et expériences
+    question: "Quel parcours et quelles expériences la personne décrit-elle ?"  # templates.py, entretien_embauche, fr[1]
+    champs: [texte, horodatage]
+  - id: competences
+    titre: Compétences et exemples
+    question: "Quelles compétences sont évoquées, et avec quels exemples concrets ?"  # templates.py, entretien_embauche, fr[2]
+    champs: [texte, horodatage]
+  - id: questions_candidat
+    titre: Questions de la personne interrogée
+    question: "Quelles questions la personne interrogée pose-t-elle de son côté ? Si elle n'en pose aucune, réponds « aucune »."  # templates.py, entretien_embauche, fr[3]
+    champs: [texte, horodatage]
+  - id: pratique
+    titre: Éléments pratiques
+    question: "Quels éléments pratiques sont abordés (disponibilité, calendrier annoncé) ? S'il n'y en a aucun, réponds « aucun ». N'émets aucune appréciation sur la candidature : rapporte seulement ce qui est dit."  # templates.py, entretien_embauche, fr[4]
+    champs: [texte, horodatage]

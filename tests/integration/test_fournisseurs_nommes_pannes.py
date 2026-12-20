@@ -22,7 +22,8 @@ from api import main as api_main
 from api.jobs import JobManager
 from core import llm, sensitivity, telemetry, usage_store
 from core.experimental import app_report
-from tests.integration.test_regeneration_job import _sortie, attendre, connecte, lancer, reunion
+from tests.integration.test_regeneration_job import attendre, connecte, lancer, reunion
+from tests.integration.test_fournisseurs_nommes import reponse_compte_rendu
 from tests.unit.test_enrichissements_non_bloquants import _front_matter, _pipeline_bouchonne
 from tests.unit.test_llm_nomme import CLE, Transport
 
@@ -66,21 +67,8 @@ def comptes(isolated_stores, tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def appelant(comptes, monkeypatch):
-    """`run_stages` remplacé par un appelant qui passe par la VRAIE façade et le VRAI moteur nommé (transport simulé)."""
-    from core import report
-    vus: list = []
-
-    def run(name, item, **options):
-        llm.chat("système", "texte du document", provider=options["provider"],
-                 envoi=sensitivity.Envoi(sensibilite="standard", proprietaire="alice", document_id="doc-1"))
-        vus.append(options["provider"])
-        return _sortie()
-
-    monkeypatch.setattr(app_report._pipeline, "run_stages", run)
-    monkeypatch.setattr(report, "classify_genre", lambda *a, **k: "projet")
+def index_simule(comptes, monkeypatch):
     monkeypatch.setattr(app_report.semantic, "index_name", lambda name: 0)
-    return vus
 
 
 def _tout_ce_qui_se_voit(client, job_id: str, usage) -> str:
@@ -108,10 +96,10 @@ def dormeur(monkeypatch):
 
 @pytest.mark.parametrize("nom", NOMS)
 @pytest.mark.parametrize("scenario", ["reussite", "500", "429", "delai"])
-def test_la_cle_et_le_corps_brut_ne_figurent_dans_aucun_suivi(nom, scenario, comptes, appelant, nomme, monkeypatch, tmp_path,
+def test_la_cle_et_le_corps_brut_ne_figurent_dans_aucun_suivi(nom, scenario, comptes, index_simule, nomme, monkeypatch, tmp_path,
                                                               dormeur) -> None:
     _prets(monkeypatch, nomme)
-    t = Transport()
+    t = Transport(contenu=reponse_compte_rendu())
     if scenario in ("500", "429"):
         t.statut = int(scenario)
     elif scenario == "delai":
@@ -126,12 +114,13 @@ def test_la_cle_et_le_corps_brut_ne_figurent_dans_aucun_suivi(nom, scenario, com
     assert len(t.requetes) == (3 if scenario == "429" else 1), "ancre : le service simulé a bien été joint"
     visible = _tout_ce_qui_se_voit(alice, job, tmp_path / "usage.db")
     assert CLE not in visible and CORPS_BRUT not in visible
+    assert "On fixe le prix." not in visible
 
 
 # ---------- le traitement échoue avec son code ----------
 
 @pytest.mark.parametrize("nom", NOMS)
-def test_un_quota_atteint_fait_echouer_la_regeneration_avec_son_code(nom, comptes, appelant, nomme, monkeypatch, dormeur) -> None:
+def test_un_quota_atteint_fait_echouer_la_regeneration_avec_son_code(nom, comptes, index_simule, nomme, monkeypatch, dormeur) -> None:
     _prets(monkeypatch, nomme)
     t = Transport()
     t.statut = 429
@@ -143,8 +132,25 @@ def test_un_quota_atteint_fait_echouer_la_regeneration_avec_son_code(nom, compte
     assert "Quota atteint" in etat["error"] and CORPS_BRUT not in etat["error"]
 
 
+def test_revoquer_pendant_l_attente_du_quota_bloque_le_reessai(comptes, index_simule, nomme, monkeypatch):
+    from core import attente_quota
+
+    _prets(monkeypatch, nomme, noms=["groq"])
+    t = Transport(statut=429)
+    monkeypatch.setattr(nomme, "client_sans_fuite", t.fabrique)
+    alice = connecte("alice")
+    assert alice.put("/api/compte/cloud-ultra", json={"autorise": True}).status_code == 200
+    compte = auth.verifier_identifiants("alice", MOT_DE_PASSE)
+    monkeypatch.setattr(attente_quota, "dormir", lambda _delai: auth.regler_cloud_ultra(compte, False))
+    document = reunion(comptes, "alice", sensibilite="ultra_confidential")
+
+    etat = attendre(alice, lancer(alice, document, llm_provider="groq").json()["job_id"])
+    assert etat["status"] == "error" and etat["error_code"] == "step.error.sendRefused"
+    assert len(t.requetes) == 1
+
+
 def test_un_document_passe_en_ultra_autorise_pendant_le_travail_arrete_la_regeneration_avec_son_code(
-        comptes, appelant, nomme, monkeypatch) -> None:
+        comptes, index_simule, nomme, monkeypatch) -> None:
     """La revérification du cœur : le refus TRAVERSE les `except` de la chaîne et le traitement échoue."""
     _prets(monkeypatch, nomme, GRATUIT, ["openrouter"])
     t = Transport()
@@ -170,7 +176,7 @@ def test_le_profil_refuse_par_la_regle_des_gratuits_est_un_avertissement_et_rien
     monkeypatch.setattr(sensitivity, "autorise", lambda proprietaire: True)         # le cloud est autorisé : c'est la règle des gratuits
     messages_vus: list = []
     chemin, contenu = pipeline.run(
-        source, engine_name="whisper", llm_provider="openrouter", profile_on=True, report_on=False,
+        source, engine_name="whisper", llm_provider="openrouter", profile_on=True,
         output_dir=sortie, timestamps=True, sensitivity="ultra_confidential",
         progress=lambda p, m: messages_vus.append(getattr(m, "code", str(m))))
     assert chemin.exists() and "bonjour tout le monde" in contenu, "la transcription est écrite"
@@ -181,28 +187,6 @@ def test_le_profil_refuse_par_la_regle_des_gratuits_est_un_avertissement_et_rien
     assert "warn.profiling.failed" in messages_vus
 
 
-def test_le_compte_rendu_refuse_par_la_regle_des_gratuits_est_un_avertissement_durable(nomme, monkeypatch, tmp_path) -> None:
-    from core import profiling, report as report_mod
-    pipeline, source, sortie = _pipeline_bouchonne(monkeypatch, tmp_path)
-    _prets(monkeypatch, nomme, GRATUIT, ["openrouter"])
-    t = Transport()
-    monkeypatch.setattr(nomme, "client_sans_fuite", t.fabrique)
-    monkeypatch.setattr(profiling, "profile", lambda *a, **k: {"speakers": {}})
-    monkeypatch.setattr(sensitivity, "autorise", lambda proprietaire: True)         # le cloud est autorisé : c'est la règle des gratuits
-
-    def generer(name, **k):
-        llm.chat("s", "u", provider=k["provider"],
-                 envoi=sensitivity.Envoi(sensibilite="ultra_confidential", proprietaire=None, document_id="d"))
-    monkeypatch.setattr(report_mod, "generate_report", generer)
-    chemin, contenu = pipeline.run(
-        source, engine_name="whisper", llm_provider="openrouter", profile_on=True, report_on=True,
-        output_dir=sortie, timestamps=True, sensitivity="ultra_confidential")
-    assert chemin.exists() and "bonjour tout le monde" in contenu
-    assert t.requetes == []
-    meta = _front_matter(chemin.read_text(encoding="utf-8"))
-    assert "gratuit" in meta["report_error"], "la cause est durable, dans le front matter"
-
-
 def test_un_quota_atteint_pendant_la_transcription_est_dit_dans_l_avertissement(nomme, monkeypatch, tmp_path) -> None:
     pipeline, source, sortie = _pipeline_bouchonne(monkeypatch, tmp_path)
     _prets(monkeypatch, nomme, noms=["groq"])
@@ -210,7 +194,7 @@ def test_un_quota_atteint_pendant_la_transcription_est_dit_dans_l_avertissement(
     t.statut = 429
     monkeypatch.setattr(nomme, "client_sans_fuite", t.fabrique)
     chemin, contenu = pipeline.run(
-        source, engine_name="whisper", llm_provider="groq", profile_on=True, report_on=False,
+        source, engine_name="whisper", llm_provider="groq", profile_on=True,
         output_dir=sortie, timestamps=True)
     meta = _front_matter(contenu)
     assert chemin.exists() and "Quota atteint chez Groq" in meta["profiling_error"]

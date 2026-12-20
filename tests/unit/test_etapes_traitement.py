@@ -29,14 +29,12 @@ def test_hors_table_le_groupe_est_nul():
     assert etapes.groupe_etape(None) is None
 
 
-def test_le_total_varie_avec_les_options():
-    assert plan_etapes(diarize=False, profile=False, report_on=False) == ["transcription", "ecriture"]
-    assert plan_etapes(diarize=True, profile=False, report_on=False) == [
+def test_le_total_varie_avec_diarisation_et_profilage():
+    assert plan_etapes(diarize=False, profile=False) == ["transcription", "ecriture"]
+    assert plan_etapes(diarize=True, profile=False) == [
         "transcription", "locuteurs", "ecriture"]
-    complet = plan_etapes(diarize=True, profile=True, report_on=True)
-    assert complet == ["transcription", "locuteurs", "profil", "extraction", "organisation",
-                       "redaction", "ecriture"]
-    assert len(plan_etapes(diarize=False, profile=True, report_on=True)) == 6
+    assert plan_etapes(diarize=True, profile=True) == ["transcription", "locuteurs", "profil", "ecriture"]
+    assert plan_etapes(diarize=False, profile=True) == ["transcription", "profil", "ecriture"]
 
 
 def test_les_codes_emis_par_le_catalogue_sont_tous_classes_ou_deliberement_neutres():

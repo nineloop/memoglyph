@@ -80,12 +80,6 @@ export function Waveform({ url, actif, progress, seconds, duration, chapters, on
         onClick={(e) => onScrub(ratioDepuisX(e.clientX))}
       >
         <svg viewBox={`0 0 ${LARGEUR} ${HAUTEUR}`} preserveAspectRatio="none" aria-hidden="true">
-          <defs>
-            <linearGradient id="wave-grad" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0" stopColor="var(--kf-vif)" />
-              <stop offset="1" stopColor="var(--kf-menthe)" />
-            </linearGradient>
-          </defs>
           {cretes
             ? Array.from(cretes, (crete, i) => {
                 const h = Math.max(1.6, crete * (HAUTEUR - 6))

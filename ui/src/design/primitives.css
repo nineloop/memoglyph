@@ -16,7 +16,7 @@
 .kw-btn--sm.kw-btn--icon { width: 30px; height: 30px; }
 .kw-btn .icon { width: 1.1em; height: 1.1em; }
 
-.kw-btn--primary { background: var(--grad); color: var(--ink-on-teal); box-shadow: 0 10px 24px -12px var(--accent-glow); }
+.kw-btn--primary { background: var(--plein); color: var(--plein-texte); }
 .kw-btn--primary:hover:not(:disabled) { filter: brightness(1.05); }
 .kw-btn--ghost { background: transparent; border-color: var(--border); color: var(--text-h); }
 .kw-btn--ghost:hover:not(:disabled) { background: var(--panel-2); border-color: var(--border-strong); }

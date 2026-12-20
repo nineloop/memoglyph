@@ -22,7 +22,7 @@ describe('« Ranger dans »', () => {
     monter()
     const champ = screen.getByRole('combobox', { name: /ranger dans|save to/i })
     expect(champ).toHaveValue('Réunions AMI')
-    expect(screen.getByText(/ne change pas ce que vous consultez/i)).toBeInTheDocument()
+    expect(screen.getByText(/ne change pas les réunions affichées/i)).toBeInTheDocument()
     expect(champ).toHaveAttribute('aria-describedby')
   })
 

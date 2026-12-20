@@ -11,10 +11,11 @@ import { useLatestRequest } from '../lib/latestRequest'
 import { libelleProjet } from '../lib/libelleProjet'
 import { useLang } from '../lib/langContext'
 import { phraseDErreur } from '../lib/erreurs'
-import { FOURNISSEUR_LOCAL_DE_REPLI } from '../lib/fournisseurs'
-import { fournisseurDeLAssistant } from '../lib/reglagesTraitement'
 import { pluralKey } from '../lib/i18n'
 import type { MessageKey } from '../lib/messages'
+import { LIBELLES } from '../lib/fournisseurs'
+import { fournisseurDeLAssistant } from '../lib/reglagesTraitement'
+import { fournisseurAssistant, useServicesCompte } from '../lib/servicesCompte'
 
 type Props = {
   viewScope: string
@@ -52,13 +53,17 @@ export function AskPanel({
   const [q, setQ] = useState('')
   const [res, setRes] = useState<RagAnswer | null>(null)
   const [loading, setLoading] = useState(false)
+  const [serviceQuestion, setServiceQuestion] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [opened, setOpened] = useState<OpenedSource | null>(null)
   const [searchEverywhere, setSearchEverywhere] = useState(false)
   const [beginAsk, isCurrentAsk, invalidateAsk] = useLatestRequest()
+  const services = useServicesCompte()
+  const serviceAffiche = serviceQuestion ?? fournisseurAssistant(services)
 
   useEffect(() => {
     invalidateAsk(); setSearchEverywhere(false); setRes(null); setError(''); setLoading(false)
+    setServiceQuestion(null)
   }, [invalidateAsk, viewScope])
 
   const allProjects = viewScope === 'all' || searchEverywhere
@@ -83,17 +88,21 @@ export function AskPanel({
     const question = q.trim()
     if (!question || loading) return
     const request = beginAsk()
-    setLoading(true); setError(''); setRes(null)
+    setLoading(true); setError(''); setRes(null); setServiceQuestion(null)
     try {
       const portee: RagScope = allProjects ? { mode: 'all' }
         // Ce qui est partagé avec le compte : tout, ou un projet reçu (Q15).
         : lectureSeule
           ? (viewScope === PORTEE_PARTAGES ? { mode: 'shared' } : { mode: 'shared', project_id: viewScope })
           : { mode: 'project', project_id: viewScope }
-      // Le fournisseur retenu par le COMPTE s'il est prêt, sinon le local (l'appel à deux arguments, comme avant).
       const fournisseur = await fournisseurDeLAssistant()
-      const value = fournisseur === FOURNISSEUR_LOCAL_DE_REPLI ? await ask(question, portee) : await ask(question, portee, fournisseur)
-      if (isCurrentAsk(request)) setRes(value)
+      if (!isCurrentAsk(request)) return
+      setServiceQuestion(fournisseur ?? '')
+      const value = fournisseur ? await ask(question, portee, fournisseur, true) : await ask(question, portee)
+      if (isCurrentAsk(request)) {
+        setRes(value)
+        if (value.assistant_effectif === 'local') setServiceQuestion('')
+      }
     } catch (e) {
       if (isCurrentAsk(request)) setError(
         e instanceof ModeleGratuitError ? t('job.step.error.freeModelRestricted')
@@ -171,6 +180,9 @@ export function AskPanel({
         detail={t('ask.scope.detail')}
       />
 
+      <p className="muted small">{serviceAffiche
+        ? t('services.ask.online', { fournisseur: LIBELLES[serviceAffiche] ? t(LIBELLES[serviceAffiche]) : serviceAffiche })
+        : t('services.ask.local')}</p>
       <div className="ask-bar">
         <textarea
           className="ask-input" rows={2} autoFocus
@@ -194,7 +206,7 @@ export function AskPanel({
             <p className="muted">
               {t('ask.intro.pre')}<span className="kbd">{t('ask.intro.kbd')}</span>{t('ask.intro.post')}
             </p>
-            {llmAvailable === false && (
+            {llmAvailable === false && !serviceAffiche && (
               <p className="warn small">
                 <Icon name="alert" /> {t('ask.noLocalModel')}
               </p>

@@ -61,6 +61,19 @@ it('conserve le rendu des anciens CR sans annexe', () => {
   expect(screen.queryByText('Sources et vérifications')).not.toBeInTheDocument()
 })
 
+it('garde la citation cliquable et affiche l’avis d’un CR sans annexe de preuves', () => {
+  const onTimestamp = vi.fn()
+  const contenu = `${REPORT.split('<!-- memoglyph:evidence -->')[0]}<!-- memoglyph:generated-notices -->
+
+- Citations à vérifier : 1.`
+  render(<ReportView content={contenu} onTimestamp={onTimestamp} />)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Ouvrir la source à 00:00:04' }))
+  expect(onTimestamp).toHaveBeenCalledWith('00:00:04')
+  expect(screen.getByText('Citations à vérifier : 1.')).toBeInTheDocument()
+  expect(screen.queryByText('Sources et vérifications')).not.toBeInTheDocument()
+})
+
 it('ne replie l’annexe que derrière les marqueurs memoglyph', () => {
   const { container, unmount } = render(<ReportView content={REPORT} genre="town_hall" />)
   expect(container.querySelector('details')).not.toBeNull()

@@ -50,14 +50,14 @@ it('ignore une valeur de stockage qui n’est pas une langue connue', () => {
 // ---------- Interpolation ----------
 
 it('remplace les paramètres nommés', () => {
-  expect(translate('fr', 'transcribe.profile.detail', { llm: 'qwen3' }))
-    .toBe('Résumé et profils via qwen3')
-  expect(translate('en', 'transcribe.profile.detail', { llm: 'qwen3' }))
-    .toBe('Summary and profiles via qwen3')
+  expect(translate('fr', 'timeline.stt.local', { modele: 'Whisper' }))
+    .toBe('Whisper — en local')
+  expect(translate('en', 'timeline.stt.local', { modele: 'Whisper' }))
+    .toBe('Whisper — local')
 })
 
 it('laisse un paramètre manquant VISIBLE plutôt que d’ouvrir un trou muet', () => {
-  expect(translate('fr', 'transcribe.profile.detail', {})).toContain('{llm}')
+  expect(translate('fr', 'timeline.stt.local', {})).toContain('{modele}')
 })
 
 
@@ -141,14 +141,14 @@ it('aucun message ne reste identique par oubli de traduction', () => {
     // « Usage » et « Audio » s'écrivent à l'identique dans les deux langues.
     'app.nav.usage', 'usage.kpi.audio',
     'app.lang.fr', 'app.lang.en',
-    'app.nav.ask', 'app.nav.maintenance',
+    'app.nav.ask',
     // « Transcription » et « Archives » s'écrivent à l'identique.
     'traitements.nature.transcription', 'traitements.nature.archives',
     // « Local » s'écrit à l'identique dans les deux langues (le lieu d'un fournisseur dans une liste plate).
     'fournisseur.lieu.local',
     'app.provider.mlxLocal', 'app.provider.mistralCloud',
     'app.provider.openaiCloud', 'app.provider.anthropicCloud',
-    'app.provider.openrouter', 'app.provider.groq',      // noms propres
+    'app.provider.openrouter', 'app.provider.groq', 'app.provider.ovh',      // noms propres
     'spoken.codePlaceholder',
     'diar.engine.cloud', 'diar.engine.local',
     'transcribe.flow.options',
@@ -167,7 +167,7 @@ it('aucun message ne reste identique par oubli de traduction', () => {
     'maint.card.documents',
     'maint.card.semantic.detail.one', 'maint.card.semantic.detail.other',
     'maint.card.voiceprints.detail.one', 'maint.card.voiceprints.detail.other',
-    'maint.diag.title', 'maint.title',
+    'maint.diag.title',
     // « documents » s'écrit à l'identique dans les deux langues (le mot « portée » en a été retiré).
     'maint.card.documents.detail',
     'meeting.fact.date', 'meeting.facts.mode.cloud', 'meeting.facts.mode.local', 'meeting.facts.source',
@@ -176,6 +176,7 @@ it('aucun message ne reste identique par oubli de traduction', () => {
     'meeting.info.capture', 'meeting.info.capture.replay',
     'meeting.versions.transcripts',
     'report.genre.interview', 'report.genre.keynote',
+    'project.type.name.analyse_sportive',
     'voices.occurrences.count.one', 'voices.occurrences.count.other',
     'voices.occurrences.title',
   ]

@@ -40,5 +40,6 @@ let package = Package(
             ])]
         ),
         .testTarget(name: "CaptureCoreTests", dependencies: ["CaptureCore"]),
+        .testTarget(name: "CompagnonTests", dependencies: ["memoglyph-compagnon", "CaptureCore"]),
     ]
 )

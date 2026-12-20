@@ -5,7 +5,7 @@
  * relève de `GET /api/jobs` (3 s quand quelque chose tourne, 15 s au repos, suspendue onglet masqué).
  * Un traitement lancé reste visible jusqu'à sa fin, quel que soit l'écran où l'on se trouve.
  */
-import type { ListeTraitements, Traitement } from '../api'
+import type { EtatFile, ListeTraitements, Traitement } from '../api'
 
 export const INTERVALLE_ACTIF_MS = 3000
 export const INTERVALLE_REPOS_MS = 15000
@@ -15,18 +15,20 @@ export const TERMINES_VISIBLES = 5
 /** Le code d'un traitement annulé avant d'avoir commencé : un échec à cause codée, sans nouvel état serveur. */
 export const CODE_ANNULE = 'step.error.cancelled'
 
-export type EtatAffiche = 'en_attente' | 'en_cours' | 'termine' | 'echec' | 'annule'
+export type EtatAffiche = EtatFile
 
 /**
  * Seul un traitement qui ATTEND sa place peut être annulé : `running` ET `en_attente`. Jamais `pending` (le fichier
  * est encore en cours de réception : l'API refuse, 409), jamais un traitement qui tourne ou qui est fini.
  */
 export function annulable(t: Traitement): boolean {
+  if (t.etat_file) return t.etat_file === 'en_attente'
   return t.statut === 'running' && t.en_attente
 }
 
 /** « En attente » = le créneau n'est pas obtenu (`en_attente`) ou le traitement n'a pas démarré (`pending`). */
 export function etatAffiche(t: Traitement): EtatAffiche {
+  if (t.etat_file) return t.etat_file
   if (t.statut === 'done') return 'termine'
   if (t.statut === 'error') return t.erreur_code === CODE_ANNULE ? 'annule' : 'echec'
   if (t.statut === 'pending' || t.en_attente) return 'en_attente'
@@ -42,9 +44,13 @@ export function comptes(liste: ListeTraitements | null): { enCours: number; enAt
 /** Les actifs d'abord, puis les terminés récents ; `tout` rend tout l'historique reçu. */
 export function separer(liste: ListeTraitements | null, tout: boolean): { actifs: Traitement[]; termines: Traitement[] } {
   const toutes = liste?.traitements ?? []
-  const actifs = toutes.filter((t) => etatAffiche(t) === 'en_cours' || etatAffiche(t) === 'en_attente')
-  const termines = toutes.filter((t) => ['termine', 'echec', 'annule'].includes(etatAffiche(t)))
+  const actifs = toutes.filter((t) => ['en_cours', 'en_attente', 'attend_decision'].includes(etatAffiche(t)))
+  const termines = toutes.filter((t) => ['termine', 'echec', 'annule', 'bloque'].includes(etatAffiche(t)))
   return { actifs, termines: tout ? termines : termines.slice(0, TERMINES_VISIBLES) }
+}
+
+export function aReprendre(liste: ListeTraitements | null): Traitement[] {
+  return liste?.traitements.filter((t) => t.etat_file === 'a_reprendre') ?? []
 }
 
 /** La durée écoulée, en une unité ; jamais négative (une horloge en retard donne « à l'instant »). */

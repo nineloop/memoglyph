@@ -1,8 +1,7 @@
 """Registre et fabrique de moteurs STT + cache module-level.
 
-Whisper est le SEUL moteur local : Parakeet a été retiré (anglais injecté dans du
-français, langue non forçable). La fabrique porte le
-cache par (moteur, langue) et le CONTRAT d'artefacts.
+Cohere est le moteur local par défaut, avec Whisper pour le repli.
+La fabrique porte le cache de configuration et le contrat d'artefacts.
 
 ## Le registre, et pourquoi il ne se contente pas d'une fabrique
 
@@ -21,6 +20,8 @@ niveau module — les politiques, elles, sont du code pur et local.
 
 from __future__ import annotations
 
+import gc
+import sys
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -29,7 +30,7 @@ from .artifact_policy import ArtifactPolicy
 from .stt_base import STTEngine
 
 # Moteur par défaut
-DEFAULT_ENGINE = "whisper"
+DEFAULT_ENGINE = "cohere"
 
 
 class MissingArtifactPolicy(RuntimeError):
@@ -48,6 +49,7 @@ class EngineSpec:
 
     factory: Callable[..., STTEngine]
     artifact_policy: ArtifactPolicy
+    cacheable: bool = True
 
     def __post_init__(self) -> None:
         # Premier des deux verrous : à l'enregistrement. Le second est dans
@@ -106,6 +108,12 @@ def _whisper(*, language: Optional[str] = None, **_ignores) -> STTEngine:
     return WhisperEngine(language=language)
 
 
+def _cohere(*, language: Optional[str] = None, **_ignores) -> STTEngine:
+    from .stt_cohere import CohereEngine
+
+    return CohereEngine(language=language)
+
+
 def _mistral(
     *,
     language: Optional[str] = None,
@@ -122,12 +130,14 @@ def _mistral(
 
 # Les moteurs qui transcrivent sur la machine ; tout autre envoie l'audio au
 # cloud (`sensitivity.cloud_refuse`).
-MOTEURS_LOCAUX = frozenset({"whisper"})
+MOTEURS_LOCAUX = frozenset({"whisper", "cohere"})
 
 
 def est_local(nom: str) -> bool:
     return (nom or "").strip().lower() in MOTEURS_LOCAUX
 
+
+_WHISPER_POLICY = artifact_policy.ScrubPolicy(id="artifacts.scrub", version=2)
 
 _REGISTRY: dict[str, EngineSpec] = {
     "whisper": EngineSpec(
@@ -135,7 +145,19 @@ _REGISTRY: dict[str, EngineSpec] = {
         # Le détecteur est calibré sur les hallucinations de CE moteur, à partir
         # de son corpus d'entraînement. C'est aussi pourquoi on ne le prête pas
         # aux autres. Version 2 : les suites sans espace (« 입입입… ») sont des boucles.
-        artifact_policy=artifact_policy.ScrubPolicy(id="artifacts.scrub", version=2),
+        artifact_policy=_WHISPER_POLICY,
+    ),
+    "cohere": EngineSpec(
+        factory=_cohere,
+        artifact_policy=artifact_policy.CoherePolicy(
+            id="cohere.non-mesure",
+            version=1,
+            reason="Aucun détecteur d'artefacts n'a été calibré pour Cohere Transcribe 2.",
+            whisper=_WHISPER_POLICY,
+        ),
+        # Le pipeline lit le nom du moteur servi après l'appel. Chaque travail
+        # doit avoir sa propre instance pour qu'un repli ne change pas le nom d'un autre.
+        cacheable=False,
     ),
     "mistral": EngineSpec(
         factory=_mistral,
@@ -190,7 +212,7 @@ def get_engine(
     api_key: Optional[str] = None,
     diarize: bool = True,
 ) -> STTEngine:
-    """Retourne le moteur demandé (instancié une seule fois par configuration).
+    """Retourne le moteur demandé, réutilisable si sa spécification l'autorise.
 
     `language` : code forcé (ex. « fr ») ou None pour la détection automatique.
     `api_key` : clé API optionnelle pour les moteurs cloud (ex. Mistral AI).
@@ -204,6 +226,10 @@ def get_engine(
     # AVANT le cache, et c'est un piège déjà identifié : une politique retirée
     # après un premier appel réussi serait servie indéfiniment depuis le cache.
     spec = engine_spec(name)
+    if name == "whisper" and _retirer_poids_cohere():
+        vider_memoire_mlx()
+    if not spec.cacheable:
+        return spec.factory(language=language, api_key=api_key, diarize=diarize)
 
     # `diarize` entre dans la clé : sans lui, un premier appel diarisant
     # servirait un moteur figé à tous les suivants, option décochée comprise.
@@ -216,55 +242,47 @@ def get_engine(
     return engine
 
 
-def unload() -> None:
-    """Libère les moteurs STT ET les poids qu'ils tiennent.
-
-    `_cache.clear()` seul ne rendait que **4 % de l'empreinte physique** —
-    mesuré : 2 650 Mo pris par une transcription Whisper, 2 560 Mo
-    encore résidents après l'appel. Ce dictionnaire ne contient que des
-    enveloppes ; les poids vivent dans `mlx_whisper.transcribe.ModelHolder`,
-    un singleton de CLASSE que rien dans ce dépôt ne référençait.
-
-    La docstring promettait donc « la mémoire MLX/GPU » et rendait un
-    vingt-cinquième. Une lecture statique dit la référence forte, pas
-    le coût réel : il faut mesurer.
-
-    On touche ici à l'intérieur d'une dépendance, ce qui est une dette assumée :
-    `mlx-whisper` n'expose aucune API de déchargement. La garde est donc large,
-    et son ABSENCE d'effet ne doit jamais faire échouer un pipeline — mais elle
-    est DITE, pour qu'une version future qui renomme `ModelHolder` ne se traduise
-    pas par un retour silencieux à 4 %.
-    """
-    _cache.clear()
+def vider_memoire_mlx() -> None:
     try:
-        # `importlib.import_module` et rien d'autre. Le `__init__` de
-        # `mlx_whisper` réexporte la FONCTION `transcribe` sous le nom du
-        # sous-module et le masque : `from mlx_whisper import transcribe` ET
-        # `import mlx_whisper.transcribe as _mw` rendent tous deux la fonction,
-        # car la forme `as` résout par attribut sur le paquet. Seul
-        # `import_module` va chercher le vrai module dans `sys.modules`.
-        #
-        # Piège : la libération peut SEMBLER marcher — 35 % rendus par `gc` et
-        # le cache MLX masquent le fait que le mécanisme principal n'a pas
-        # tourné. Seul l'avertissement ci-dessous le dit.
-        import importlib
-
-        _mw = importlib.import_module("mlx_whisper.transcribe")
-        detenteur = getattr(_mw, "ModelHolder", None)
-        if detenteur is None:
-            print("[stt] mlx_whisper.ModelHolder introuvable — poids NON libérés, "
-                  "la mémoire restera prise jusqu'à la fin du processus")
-        else:
-            detenteur.model = None
-            detenteur.model_path = None
-    except ImportError:
-        pass  # moteur MLX absent : il n'y a rien à libérer
-    try:
-        import gc
-
-        import mlx.core as mx
-
         gc.collect()
-        mx.clear_cache()
+        mx = sys.modules.get("mlx.core")
+        if mx is not None:
+            mx.clear_cache()
     except Exception:  # noqa: BLE001 — libérer est un bonus, jamais bloquant
         pass
+
+
+def _retirer_poids_whisper() -> bool:
+    # L'attribut mlx_whisper.transcribe masque le sous-module de même nom.
+    # sys.modules atteint le véritable ModelHolder sans importer Whisper.
+    module = sys.modules.get("mlx_whisper.transcribe")
+    if module is None:
+        return False
+    detenteur = getattr(module, "ModelHolder", None)
+    if detenteur is None:
+        print("[stt] mlx_whisper.ModelHolder introuvable — poids NON libérés, "
+              "la mémoire restera prise jusqu'à la fin du processus")
+        return False
+    charge = detenteur.model is not None
+    detenteur.model = None
+    detenteur.model_path = None
+    return charge
+
+
+def liberer_whisper() -> None:
+    """Rend la mémoire du détecteur avant de charger Cohere."""
+    if _retirer_poids_whisper():
+        vider_memoire_mlx()
+
+
+def _retirer_poids_cohere() -> bool:
+    cohere = sys.modules.get("core.stt_cohere")
+    return cohere is not None and cohere.retirer_poids()
+
+
+def unload() -> None:
+    """Libère la fabrique et les poids STT chargés dans ce processus."""
+    _cache.clear()
+    _retirer_poids_cohere()
+    _retirer_poids_whisper()
+    vider_memoire_mlx()

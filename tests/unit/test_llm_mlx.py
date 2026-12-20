@@ -31,8 +31,11 @@ Le bouchon `mode="zombie"` est exactement cela.
 
 from __future__ import annotations
 
+import importlib
 import json
 import socket
+import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,8 +44,47 @@ import httpx
 import pytest
 
 from core import config, llm, llm_base, llm_mlx
+from tests.conftest import _GARDE_LANCEMENT, PORT_D_ESSAI
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize("interpreteur", [sys.executable, "/opt/test/python3.11"])
+def test_un_test_ordinaire_refuse_le_vrai_serveur_avant_que_le_processus_parte(monkeypatch, interpreteur):
+    appels = []
+    monkeypatch.setattr(_GARDE_LANCEMENT._popen_reel, "__init__", lambda *a, **k: appels.append(a))
+    with pytest.raises(RuntimeError, match=r"mlx_lm\.server interdit hors des tests marqués ml"):
+        _GARDE_LANCEMENT([interpreteur, "-m", "mlx_lm.server", "--port", PORT_D_ESSAI])
+    assert "test_un_test_ordinaire_refuse_le_vrai_serveur" in _GARDE_LANCEMENT._refus_serveur.pop()
+    assert appels == []
+
+
+def test_une_commande_inoffensive_peut_citer_le_lanceur_mlx():
+    sortie = subprocess.check_output(["echo", "-m", "mlx_lm.server", "--port", PORT_D_ESSAI], text=True)
+    assert sortie.strip() == f"-m mlx_lm.server --port {PORT_D_ESSAI}"
+
+
+def test_un_test_ordinaire_localise_mlx_sans_charger_le_modele(tmp_path, monkeypatch):
+    paquet = tmp_path / "mlx_lm"
+    paquet.mkdir()
+    (paquet / "__init__.py").write_text(
+        "def load(*args, **kwargs):\n    raise AssertionError('chargement du vrai modèle')\n", encoding="utf-8",
+    )
+    monkeypatch.delitem(sys.modules, "mlx_lm", raising=False)
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    assert importlib.util.find_spec("mlx_lm") is not None
+    with pytest.raises(RuntimeError, match="Chargement réel de mlx_lm dans le processus interdit"):
+        importlib.import_module("mlx_lm")
+    assert "Chargement réel de mlx_lm" in _GARDE_LANCEMENT._refus_serveur.pop()
+
+    with monkeypatch.context() as autorisation:
+        autorisation.setattr(_GARDE_LANCEMENT, "_modele_reel_autorise", True)
+        module = importlib.import_module("mlx_lm")
+    sys.modules.pop("mlx_lm", None)
+    with pytest.raises(RuntimeError, match=r"Appel réel à mlx_lm\.load interdit"):
+        module.load("org/modele")
+    assert "Appel réel à mlx_lm.load" in _GARDE_LANCEMENT._refus_serveur.pop()
 
 
 # ---------- Le bouchon : un vrai serveur HTTP qui ment comme le vrai ----------
@@ -300,7 +342,7 @@ def test_le_moteur_est_disponible_quand_le_serveur_GENERE_vraiment(bouchon) -> N
 def test_is_available_rend_FAUX_sur_un_serveur_ZOMBIE(bouchon) -> None:
     """LE cas mesuré : `/health` vert, complétion sans aucune réponse HTTP.
 
-    C'est la raison d'être de tout ce lot. Un moteur qui interrogerait `/health`
+    Une sonde qui interroge seulement `/health`
     conclurait « disponible » sur ce serveur — indéfiniment, sans jamais
     produire un jeton.
     """
@@ -310,7 +352,7 @@ def test_is_available_rend_FAUX_sur_un_serveur_ZOMBIE(bouchon) -> None:
 
 
 def test_la_sonde_n_interroge_JAMAIS_health(bouchon) -> None:
-    """La propriété du lot, vérifiée sur le trafic RÉEL, pas sur le résultat.
+    """Vérifie les chemins HTTP utilisés par la sonde de disponibilité.
 
     `is_available()` rendrait aussi `False` sur le zombie s'il consultait
     `/health` PUIS générait. Ce serait déjà correct — mais un `/health` dans le
@@ -452,17 +494,11 @@ def test_le_SDK_ne_REESSAIE_pas_dans_notre_dos(bouchon) -> None:
 
 
 def test_un_DELAI_DEPASSE_ne_tue_PAS_le_serveur(monkeypatch, bouchon) -> None:
-    """La moitié du lot, et la plus importante : ne pas détruire à tort.
+    """Un délai dépassé ne justifie pas l’arrêt du serveur.
 
-    Le moteur attrapait `httpx.TransportError` d'un seul tenant et tuait dans
-    tous les cas. Or `TimeoutException` en hérite, et signifie « NOUS avons
-    renoncé » — ce que rend aussi une génération saine mais plus longue que
-    `MLX_TIMEOUT`. Le moteur tuait donc des serveurs en plein travail, au milieu
-    d'un compte-rendu.
-
-    Rien dans l'exception ne sépare les deux hypothèses. On échoue, et on laisse
-    vivre : si le serveur est réellement zombie, il RACCROCHERA au prochain
-    appel, et le test ci-dessus prouve qu'il sera alors arrêté.
+    Une génération peut être encore en cours quand `MLX_TIMEOUT` expire.
+    Le moteur interrompra le processus seulement si une sonde confirme
+    que le serveur ne répond plus.
     """
     b = bouchon("zombie")
     moteur = _moteur(b)
@@ -580,8 +616,8 @@ def test_un_processus_VIVANT_mais_lent_n_est_PAS_arrete_sur_timeout(
 ) -> None:
     """Timeout mais `/v1/models` VERT = génération longue, ou thread mort : LAISSÉ EN VIE.
 
-    L'invariant du lot, préservé : on ne détruit JAMAIS sur un timeout nu. La
-    sonde n'assouplit la règle que dans un sens — le ROUGE — jamais l'autre.
+    Un délai dépassé seul laisse le processus en vie. L’arrêt exige une
+    confirmation d’indisponibilité par la sonde.
     """
     monkeypatch.setattr(llm_mlx, "_SONDE_HTTP_DELAI", 0.3)
     monkeypatch.setattr(llm_mlx, "_SONDE_HTTP_TENTATIVES", 2)
@@ -1423,3 +1459,22 @@ def test_un_gabarit_configure_part_avec_chaque_requete(bouchon) -> None:
     assert b.requetes[-1]["chat_template_kwargs"] == {"enable_thinking": False}, b.requetes[-1]
     _moteur(b)._completion("système", "utilisateur", max_tokens=8, delai=5.0)
     assert "chat_template_kwargs" not in b.requetes[-1], b.requetes[-1]
+
+
+def test_le_serveur_mlx_demarre_hors_ligne_si_le_modele_est_en_cache(monkeypatch) -> None:
+    """`mlx_lm.server` chargeait l'identifiant par `snapshot_download`, qui interrogeait le Hub à chaque démarrage.
+    Modèle complet en cache : le sous-processus démarre avec HF_HUB_OFFLINE=1 ; sinon l'environnement hérité."""
+    import sys
+    import types
+
+    en_cache: set[str] = set()
+    hub = types.ModuleType("huggingface_hub")
+    hub.try_to_load_from_cache = lambda repo, nom: f"/cache/{nom}" if nom in en_cache else None
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    moteur = llm_mlx.MlxEngine(port=8773, model="org/m", host="127.0.0.1")
+
+    assert moteur.environnement_serveur() is None                         # premier usage : il téléchargera
+    en_cache.add("config.json")
+    assert moteur.environnement_serveur() is None                         # poids absents : le Hub décidera
+    en_cache.add("model.safetensors")
+    assert moteur.environnement_serveur()["HF_HUB_OFFLINE"] == "1"

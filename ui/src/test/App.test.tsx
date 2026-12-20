@@ -1,28 +1,31 @@
+// Le nom Transcrire change dans la navigation, le titre et l’action de la liste vide.
+// Les tests gardent les rôles, la navigation et son état actif dans les deux langues.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from '../App'
 import type { AppConfig } from '../api'
-import { ErreurAvecCode, createProject, getConfig, getDuplicates, getEtatAuth, getProjects, getTraitements, getTrash, search, streamJob, submitTranscribe } from '../api'
+import { ErreurAvecCode, ask, createProject, getConfig, getDuplicates, getEtatAuth, getMaintenanceStatus, getMeetings, getProjects, getTraitements, getTrash, search, streamJob, submitTranscribe } from '../api'
 import type { ListeTraitements, Traitement } from '../api'
 import { aucuneFenetreDeConfirmation, fenetreDeConfirmation, refuser } from './confirmation'
 
-/**
- * Ouvre un écran : une entrée du dock, ou, sous « Plus », Voix, Usage et Maintenance. Corbeille et Doublons ne sont plus des entrées du dock :
- * ce sont des onglets de la Maintenance (un seul chemin).
- */
+/** Utilise le même accès que l’interface pour chaque écran. */
 async function ouvrirEcran(nom: string) {
-  const dock = screen.getByRole('navigation', { name: /principale|main/i })
-  const direct = within(dock).queryByRole('button', { name: nom })
+  const navigation = screen.getByRole('navigation', { name: /principale|main/i })
+  const direct = within(navigation).queryByRole('button', { name: nom })
   if (direct) { fireEvent.click(direct); return }
+  if (nom === 'Recherche') {
+    fireEvent.click(screen.getByRole('button', { name: 'Ouvrir la recherche' }))
+    return
+  }
   if (nom === 'Corbeille' || nom === 'Doublons') {
-    await ouvrirEcran('Maintenance')
+    await ouvrirEcran('Entretien')
     fireEvent.click(await screen.findByRole('tab', { name: new RegExp(nom) }))
     return
   }
-  fireEvent.click(within(dock).getByRole('button', { name: 'Plus' }))
-  fireEvent.click(within(screen.getByRole('group', { name: /plus d.écrans/i })).getByRole('button', { name: new RegExp(`^${nom}`) }))
+  fireEvent.click(screen.getByRole('button', { name: 'Réglages' }))
+  fireEvent.click(within(screen.getByRole('group', { name: 'Réglages' })).getByRole('button', { name: new RegExp(`^${nom}`) }))
 }
 
 
@@ -32,6 +35,9 @@ vi.mock('../api', async (importOriginal) => {
     ...actual,
     getConfig: vi.fn(),
     getProjects: vi.fn(),
+    getMeetings: vi.fn(),
+    getMaintenanceStatus: vi.fn(),
+    ask: vi.fn(),
     search: vi.fn(),
     getTrash: vi.fn(),
     createProject: vi.fn(),
@@ -68,6 +74,7 @@ beforeEach(() => {
     { id: '01KY243SVQMK79ZY6TVJW2Q3Y0', project: 'Climat', name: 'Climat', kind: 'regular', count: 1 },
   ])
   vi.mocked(search).mockResolvedValue([])
+  vi.mocked(getMeetings).mockResolvedValue([])
   vi.mocked(getTrash).mockResolvedValue([])
   vi.mocked(getDuplicates).mockResolvedValue([])
   vi.mocked(getTraitements).mockResolvedValue({ traitements: [], actifs: 0, en_attente: 0 })
@@ -83,21 +90,26 @@ beforeEach(() => {
  */
 const prete = () => screen.findByLabelText('État des services')
 
-/** Consulter un projet : on passe par la Bibliothèque et son panneau, comme l'utilisateur. */
-async function consulterProjet(user: ReturnType<typeof userEvent.setup>, nom: RegExp | string) {
-  const nav = screen.queryByRole('navigation', { name: 'Projets de la bibliothèque' })
-  if (!nav) await user.click(within(screen.getByRole('navigation', { name: 'Navigation principale' }))
-    .getByRole('button', { name: 'Bibliothèque' }))
-  const panneau = await screen.findByRole('navigation', { name: 'Projets de la bibliothèque' })
-  await user.click(within(panneau).getByRole('link', { name: nom }))
+async function ouvrirMenuProjets(user = userEvent.setup()) {
+  await prete()
+  await ouvrirEcran('Réunions')
+  const bouton = await waitFor(() => {
+    const element = document.querySelector<HTMLButtonElement>('.library-filtres-projet [aria-haspopup="dialog"]')
+    expect(element).not.toBeNull()
+    return element!
+  })
+  if (bouton.getAttribute('aria-expanded') === 'false') await user.click(bouton)
+  return screen.findByRole('navigation', { name: 'Projets des réunions' })
 }
 
-/** Ouvre la modale « Nouveau projet » depuis le bouton du panneau de la Bibliothèque. */
+async function consulterProjet(user: ReturnType<typeof userEvent.setup>, nom: RegExp | string) {
+  const menu = await ouvrirMenuProjets(user)
+  await user.click(within(menu).getByRole('link', { name: nom }))
+}
+
 async function ouvrirModaleNouveauProjet(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(within(screen.getByRole('navigation', { name: 'Navigation principale' }))
-    .getByRole('button', { name: 'Bibliothèque' }))
-  const panneau = await screen.findByRole('navigation', { name: 'Projets de la bibliothèque' })
-  await user.click(within(panneau).getByRole('button', { name: 'Nouveau projet' }))
+  const menu = await ouvrirMenuProjets(user)
+  await user.click(within(menu).getByRole('button', { name: 'Nouveau projet' }))
 }
 
 /** Rendu d'App avec les bouchons du bloc ci-dessus. */
@@ -105,21 +117,82 @@ function renderApp() {
   return render(<App />)
 }
 
+describe('la portée par défaut de Réunions reste propre à la liste', () => {
+  const inbox = '01KY243SVP5GA31F6KSBYXEAHR'
+  const climat = '01KY243SVQMK79ZY6TVJW2Q3Y0'
 
-it('borne la portée initiale au projet système plutôt qu’à tout le corpus', async () => {
+  async function ouvrirListe() {
+    history.replaceState(null, '', '/?vue=library')
+    renderApp()
+    await screen.findByRole('button', { name: 'Tous mes projets' })
+    await waitFor(() => expect(getMeetings).toHaveBeenLastCalledWith(expect.objectContaining({ viewScope: 'all' })))
+  }
+
+  async function projetClimat(user: ReturnType<typeof userEvent.setup>) {
+    await ouvrirEcran('Réunions')
+    await user.click(await screen.findByRole('button', { name: 'Tous mes projets' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Projets' })).getByRole('link', { name: /Climat/ }))
+    await waitFor(() => expect(getMeetings).toHaveBeenLastCalledWith(expect.objectContaining({ viewScope: climat })))
+  }
+
+  it('garde le projet d’origine de la Recherche jusqu’au choix d’un projet', async () => {
+    const user = userEvent.setup()
+    await ouvrirListe()
+    async function chercher() {
+      await ouvrirEcran('Recherche')
+      const champ = await screen.findByRole('searchbox', { name: 'Recherche détaillée' })
+      await user.clear(champ)
+      await user.type(champ, 'budget')
+    }
+
+    await chercher()
+    await waitFor(() => expect(search).toHaveBeenLastCalledWith('budget', 'semantic', inbox))
+    await projetClimat(user)
+    await chercher()
+    await waitFor(() => expect(search).toHaveBeenLastCalledWith('budget', 'semantic', climat))
+  })
+
+  it('garde le projet d’origine de l’Assistant jusqu’au choix d’un projet', async () => {
+    const user = userEvent.setup()
+    vi.mocked(ask).mockResolvedValue({ answer: 'Exemple fictif.', sources: [] })
+    await ouvrirListe()
+    async function demander() {
+      await ouvrirEcran('Assistant')
+      await user.type(await screen.findByRole('textbox'), 'Quel budget ?')
+      await user.click(screen.getByRole('button', { name: 'Demander' }))
+    }
+
+    await demander()
+    await waitFor(() => expect(ask).toHaveBeenLastCalledWith('Quel budget ?', { mode: 'project', project_id: inbox }))
+    await projetClimat(user)
+    await demander()
+    await waitFor(() => expect(ask).toHaveBeenLastCalledWith('Quel budget ?', { mode: 'project', project_id: climat }))
+  })
+
+  it('garde le projet d’origine de l’Entretien jusqu’au choix d’un projet', async () => {
+    const user = userEvent.setup()
+    vi.mocked(getMaintenanceStatus).mockRejectedValue(new Error('diagnostic fictif'))
+    await ouvrirListe()
+
+    await ouvrirEcran('Entretien')
+    await waitFor(() => expect(getMaintenanceStatus).toHaveBeenLastCalledWith(inbox))
+    await projetClimat(user)
+    await ouvrirEcran('Entretien')
+    await waitFor(() => expect(getMaintenanceStatus).toHaveBeenLastCalledWith(climat))
+  })
+})
+
+
+it('ouvre la liste sur « Tous mes projets » même si le compte a un projet système', async () => {
   history.replaceState(null, '', '/?vue=library')
   render(<App />)
 
-  const panneau = await screen.findByRole('navigation', { name: 'Projets de la bibliothèque' })
-  // Le consulté vient de la configuration : « Non classé », pas « Tous mes projets ».
-  await waitFor(() => expect(within(panneau).getByRole('link', { name: /Non classé/ }))
-    .toHaveAttribute('aria-current', 'page'))
-  expect(within(panneau).getByRole('link', { name: /Tous mes projets/ })).not.toHaveAttribute('aria-current')
-  expect(new URLSearchParams(location.search).get('projet')).toBe('01KY243SVP5GA31F6KSBYXEAHR')
-  // Le menu natif « Portée consultée » n'existe plus.
+  const menu = await ouvrirMenuProjets()
+  expect(within(menu).getByRole('link', { name: /Tous mes projets/ })).toHaveAttribute('aria-current', 'page')
+  expect(within(menu).getByRole('link', { name: /Non classé/ })).not.toHaveAttribute('aria-current')
+  expect(new URLSearchParams(location.search).get('projet')).toBe('all')
   expect(screen.queryByRole('combobox', { name: /Projet courant/ })).toBeNull()
 })
-
 
 it('sans « Non classé », ouvre sur « Tous mes projets », sans erreur', async () => {
   // Une lecture ne crée pas le « Non classé » : un compte qui n'en a pas encore reçoit
@@ -137,7 +210,7 @@ it('sans « Non classé », ouvre sur « Tous mes projets », sans erreur', asyn
   history.replaceState(null, '', '/?vue=library')
   const { container } = render(<App />)
 
-  const panneau = await screen.findByRole('navigation', { name: 'Projets de la bibliothèque' })
+  const panneau = await ouvrirMenuProjets()
   await waitFor(() => expect(within(panneau).getByRole('link', { name: /Tous mes projets/ }))
     .toHaveAttribute('aria-current', 'page'))
   // La portée est bien « tous mes projets », et non une portée vide.
@@ -148,13 +221,13 @@ it('sans « Non classé », ouvre sur « Tous mes projets », sans erreur', asyn
 })
 
 
-it('l’en-tête porte le symbole Memoglyph, une variante par thème, décoratif', async () => {
+it('l’en-tête pétrole porte la variante claire et décorative du symbole Memoglyph', async () => {
   const { container } = render(<App />)
   await waitFor(() => expect(getConfig).toHaveBeenCalled())
   const marque = container.querySelector('.brand-mark')
   expect(marque).not.toBeNull()
   const sources = [...marque!.querySelectorAll('img')].map((i) => i.getAttribute('src'))
-  expect(sources).toEqual(['/brand/memoglyph-symbole.svg', '/brand/memoglyph-symbole-sombre.svg'])
+  expect(sources).toEqual(['/brand/memoglyph-symbole-sombre.svg'])
   // Décoratif : le nom « Memoglyph » est déjà écrit à côté.
   expect([...marque!.querySelectorAll('img')].every((i) => i.getAttribute('alt') === '')).toBe(true)
   expect(marque!.querySelector('svg.icon')).toBeNull()
@@ -176,7 +249,9 @@ it('l’état LLM nomme CHAQUE moteur prêt, MLX compris', async () => {
 
   render(<App />)
 
+  fireEvent.click(await screen.findByRole('button', { name: 'Réglages' }))
   const badge = await screen.findByTitle(/Modèle disponible/)
+  expect(badge).toBeVisible()
   expect(badge.getAttribute('title')).toContain('MLX')
   expect(badge.getAttribute('title')).toContain('Mistral')
   // Ollama n'est PAS prêt : l'annoncer serait aussi faux que de taire MLX.
@@ -196,32 +271,48 @@ it('l’état LLM nomme aussi OpenRouter et Groq sous leur nom, jamais sous leur
 
   render(<App />)
 
-  const titre = (await screen.findByTitle(/Modèle disponible/)).getAttribute('title') ?? ''
+  fireEvent.click(await screen.findByRole('button', { name: 'Réglages' }))
+  const badge = await screen.findByTitle(/Modèle disponible/)
+  expect(badge).toBeVisible()
+  const titre = badge.getAttribute('title') ?? ''
   expect(titre).toContain('OpenRouter')
   expect(titre).toContain('Groq')
   expect(titre).not.toMatch(/openrouter|groq/)
 })
 
 
-it('expose les espaces de navigation dans le dock et navigue au clic', async () => {
-  // La navigation primaire est un DOCK flottant :
-  // ce qui compte est que TOUTES les destinations restent atteignables et que le
-  // clic marque l'espace courant — pas la structure DOM d'un ancien tiroir.
+it.each([
+  { langue: 'fr', navigation: 'Navigation principale', titre: 'Transcrire', action: 'Transcrire un enregistrement' },
+  { langue: 'en', navigation: 'Main navigation', titre: 'Transcribe', action: 'Transcribe a recording' },
+])('ouvre $titre depuis la liste vide et indique l’onglet actif ($langue)', async ({ langue, navigation, titre, action }) => {
+  localStorage.setItem('memoglyph.lang', langue)
+  history.replaceState(null, '', '/?vue=library')
+  const user = userEvent.setup()
+  renderApp()
+
+  const onglet = within(await screen.findByRole('navigation', { name: navigation })).getByRole('button', { name: titre })
+  await user.click(await screen.findByRole('button', { name: action }))
+
+  expect(await screen.findByRole('heading', { name: titre, level: 1 })).toBeVisible()
+  expect(onglet).toHaveAttribute('aria-current', 'page')
+})
+
+
+it('expose les trois espaces de navigation en haut et navigue au clic', async () => {
   const user = userEvent.setup()
   render(<App />)
 
   await prete()
   const navigation = screen.getByRole('navigation', { name: 'Navigation principale' })
-  for (const label of ['Transcrire', 'Bibliothèque', 'Recherche', 'Assistant', 'Plus']) {
-    expect(within(navigation).getByRole('button', { name: label })).toBeInTheDocument()
-  }
-  // Voix, Usage et Maintenance sont sous « Plus » ; Corbeille et Doublons n'ont plus d'entrée (onglets de la Maintenance).
-  for (const label of ['Voix', 'Usage', 'Maintenance', 'Corbeille', 'Doublons']) {
+  expect(within(navigation).getAllByRole('button').map((bouton) => bouton.textContent)).toEqual(['Réunions', 'Transcrire', 'Assistant'])
+  expect(screen.getByRole('button', { name: 'Ouvrir la recherche' })).toBeInTheDocument()
+  // Le menu de l’avatar ouvre les écrans secondaires. Corbeille et Doublons sont dans Entretien.
+  for (const label of ['Voix', 'Usage', 'Entretien', 'Corbeille', 'Doublons']) {
     expect(within(navigation).queryByRole('button', { name: label })).not.toBeInTheDocument()
   }
-  await user.click(within(navigation).getByRole('button', { name: 'Plus' }))
-  const feuille = screen.getByRole('group', { name: /plus d.écrans/i })
-  for (const label of ['Voix', 'Usage', 'Maintenance']) {
+  await user.click(screen.getByRole('button', { name: 'Réglages' }))
+  const feuille = screen.getByRole('group', { name: 'Réglages' })
+  for (const label of ['Voix', 'Usage', 'Entretien']) {
     expect(within(feuille).getByRole('button', { name: new RegExp(`^${label}`) })).toBeInTheDocument()
   }
   for (const label of ['Corbeille', 'Doublons']) {
@@ -261,7 +352,7 @@ it('transmet la recherche de la barre haute à la vue Recherche, sur TOUTES les 
  * pour qu'il suive le code est le geste le plus risqué qui soit ; ceux-ci
  * verrouillent les décisions elles-mêmes.
  */
-describe('P1 — rôle du sélecteur et découvrabilité des données', () => {
+describe('rôle du sélecteur et découvrabilité des données', () => {
   it('plus aucun contrôle ne change de sens selon l’écran', async () => {
     // Le menu natif « Portée consultée » changeait de SENS sans changer de nom : destination dans
     // Transcrire, consultation dans la Bibliothèque, périmètre d'action dans la Corbeille. Il a
@@ -286,15 +377,14 @@ describe('P1 — rôle du sélecteur et découvrabilité des données', () => {
     expect(screen.queryByRole('combobox', { name: 'Ranger dans' })).toBeNull()
   })
 
-  it('Corbeille et Doublons sont des onglets de la Maintenance, un seul chemin, plus des entrées du dock', async () => {
+  it('Corbeille et Doublons sont des onglets d’Entretien', async () => {
     renderApp()
     await prete()
 
-    // Ils ne sont plus des entrées du dock ; la Maintenance les porte.
     for (const nom of ['Corbeille', 'Doublons']) {
       expect(screen.queryByRole('button', { name: nom })).not.toBeInTheDocument()
     }
-    await ouvrirEcran('Maintenance')
+    await ouvrirEcran('Entretien')
     for (const nom of [/Corbeille/, /Doublons/]) {
       expect(await screen.findByRole('tab', { name: nom })).toBeInTheDocument()
     }
@@ -311,16 +401,14 @@ describe('P1 — rôle du sélecteur et découvrabilité des données', () => {
     })
   })
 
-  it('affiche le nombre d’éléments en corbeille, et rien quand elle est vide', async () => {
-    // Le compteur rend le cycle archiver/restaurer visible sans entrer dans le
-    // panneau. Sans bouchon sur `getTrash`, le `.catch` de l'application aurait
-    // ramené le compteur à 0 et ce test aurait passé sans rien vérifier.
+  it('affiche le nombre d’éléments en corbeille à côté d’Entretien', async () => {
     vi.mocked(getTrash).mockResolvedValue([
       { name: 'a.md', title: 'A' }, { name: 'b.md', title: 'B' },
     ] as never)
-    const { container } = renderApp()
-    await waitFor(() =>
-      expect(container.querySelector('.nav-badge')?.textContent).toBe('2'))
+    renderApp()
+    fireEvent.click(await screen.findByRole('button', { name: 'Réglages' }))
+    const entretien = screen.getByRole('button', { name: /^Entretien/ })
+    await waitFor(() => expect(entretien).toHaveTextContent('2'))
   })
 
   it('ne met AUCUN compteur sur Doublons', async () => {
@@ -331,9 +419,9 @@ describe('P1 — rôle du sélecteur et découvrabilité des données', () => {
     const { container } = renderApp()
     await prete()
     await waitFor(() => expect(container.querySelector('.nav-badge')).not.toBeNull())
-    fireEvent.click(screen.getByRole('button', { name: 'Plus' }))
-    // Le seul compteur est celui de la Corbeille (1) : sur « Plus » et sur la Maintenance ; aucun autre n'est ajouté pour les doublons.
-    expect([...container.querySelectorAll('.nav-badge')].map((b) => b.textContent)).toEqual(['1', '1'])
+    fireEvent.click(screen.getByRole('button', { name: 'Réglages' }))
+    // Le compteur de la corbeille est le seul dans le menu.
+    expect([...container.querySelectorAll('.nav-badge')].map((b) => b.textContent)).toEqual(['1'])
   })
 
   it('ne montre PAS deux champs de recherche dans la vue Recherche', async () => {
@@ -344,7 +432,7 @@ describe('P1 — rôle du sélecteur et découvrabilité des données', () => {
     // La barre haute reste l'entrée universelle depuis les autres vues…
     expect(screen.getAllByRole('searchbox')).toHaveLength(1)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Recherche' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Ouvrir la recherche' }))
     // …mais elle ne doit pas doubler le champ du panneau, meilleur que lui
     // (autofocus, placeholder par mode, saisie au fil de la frappe).
     await waitFor(() => {
@@ -363,15 +451,15 @@ describe('P1 — rôle du sélecteur et découvrabilité des données', () => {
  * retour. C'est la distinction qui compte : tester une règle ne prouve pas
  * qu'elle s'applique.
  */
-describe('P1 — état URL', () => {
+describe('état URL', () => {
   it('écrit la vue courante dans l’URL', async () => {
     renderApp()
     await prete()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Recherche' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Ouvrir la recherche' }))
     await waitFor(() => expect(location.search).toContain('vue=search'))
 
-    await ouvrirEcran('Maintenance')
+    await ouvrirEcran('Entretien')
     await waitFor(() => expect(location.search).toContain('vue=maintenance'))
   })
 
@@ -380,14 +468,15 @@ describe('P1 — état URL', () => {
     history.replaceState(null, '', '/?vue=voices')
     renderApp()
     await prete()
-    expect(screen.getByRole('button', { name: 'Plus' })).toHaveClass('on')   // Voix est sous « Plus » : le bouton est marqué courant
+    fireEvent.click(screen.getByRole('button', { name: 'Réglages' }))
+    expect(screen.getByRole('button', { name: 'Voix' })).toHaveAttribute('aria-current', 'page')
   })
 
   it('réagit au bouton RETOUR', async () => {
     renderApp()
     await prete()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Recherche' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Ouvrir la recherche' }))
     await waitFor(() => expect(location.search).toContain('vue=search'))
 
     // jsdom n'implémente pas la pile d'historique : on simule le retour en
@@ -395,7 +484,7 @@ describe('P1 — état URL', () => {
     history.replaceState(null, '', '/?vue=library')
     fireEvent.popState(window)
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Bibliothèque' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Réunions' }))
       .toHaveAttribute('aria-current', 'page'))
   })
 
@@ -461,7 +550,7 @@ describe('P1 — état URL', () => {
       history.replaceState(null, '', `/?vue=library&projet=${CLIMAT}`)
       renderApp()
 
-      const panneau = await screen.findByRole('navigation', { name: 'Projets de la bibliothèque' })
+      const panneau = await ouvrirMenuProjets()
       await waitFor(() => expect(within(panneau).getByRole('link', { name: /Climat/ }))
         .toHaveAttribute('aria-current', 'page'))
     })
@@ -478,7 +567,7 @@ describe('P1 — état URL', () => {
       const h = pisterHistorique()
       try {
         renderApp()
-        const panneau = await screen.findByRole('navigation', { name: 'Projets de la bibliothèque' })
+        const panneau = await ouvrirMenuProjets()
         await waitFor(() => expect(within(panneau).getByRole('link', { name: /Tous mes projets/ }))
           .toHaveAttribute('aria-current', 'page'))
 
@@ -523,7 +612,7 @@ describe('P1 — état URL', () => {
       await prete()
       expect(await screen.findByRole('status')).toBeInTheDocument()
 
-      fireEvent.click(screen.getByRole('button', { name: 'Recherche' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Ouvrir la recherche' }))
       await waitFor(() => expect(location.search).toContain('vue=search'))
 
       history.replaceState(null, '', `/?vue=library&projet=all`)
@@ -625,7 +714,7 @@ describe('P1 — état URL', () => {
         // Rien n'a été écrit : l'URL d'arrivée était déjà la bonne.
         expect(h.pile).toHaveLength(1)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Bibliothèque' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Réunions' }))
         await waitFor(() => expect(location.search).toContain('vue=library'))
         expect(h.pile).toHaveLength(2)
       } finally { h.restaurer() }
@@ -643,12 +732,12 @@ describe('P1 — état URL', () => {
         // Vue d'arrivée reprise, cf. le test précédent.
         await waitFor(() => expect(location.search).toContain('vue=library'))
 
-        fireEvent.click(screen.getByRole('button', { name: 'Recherche' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Ouvrir la recherche' }))
         await waitFor(() => expect(location.search).toContain('vue=search'))
         expect(h.pile).toHaveLength(2)
 
         expect(h.retour()).toBe(true)
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Bibliothèque' }))
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Réunions' }))
           .toHaveAttribute('aria-current', 'page'))
         expect(h.pile).toHaveLength(1)
       } finally { h.restaurer() }
@@ -708,10 +797,8 @@ describe('P1 — état URL', () => {
 /**
  * La vue d'ouverture.
  *
- * Le module de décision est testé sans React dans `vuePreferee.test.ts` ; ce
- * bloc-ci vérifie le CÂBLAGE, et lui seul peut attraper le piège du lot : une
- * préférence peut être écrite parfaitement sans que sa lecture soit branchée.
- * Les deux sens sont donc exercés séparément.
+ * Le choix est testé sans React dans `vuePreferee.test.ts`. Ici, les tests
+ * vérifient séparément que l’application enregistre et relit la préférence.
  */
 describe('reprendre où l’on s’était arrêté', () => {
   const CLE_VUE = 'memoglyph.vue'
@@ -724,13 +811,12 @@ describe('reprendre où l’on s’était arrêté', () => {
       .find((bouton) => bouton.getAttribute('aria-current') === 'page')
       ?.textContent?.trim()
     if (courant) return courant
-    // Voix est sous « Plus » : le bouton « Plus » est marqué courant, l'écran affiché se lit dans la feuille.
-    const plus = within(navigation).getByRole('button', { name: 'Plus' })
-    if (!plus.classList.contains('on')) return undefined
-    fireEvent.click(plus)
-    const dansLaFeuille = within(screen.getByRole('group', { name: /plus d.écrans/i })).getAllByRole('button')
+    if (screen.queryByRole('searchbox', { name: 'Recherche détaillée' })) return 'Recherche'
+    const avatar = screen.getByRole('button', { name: 'Réglages' })
+    fireEvent.click(avatar)
+    const dansLaFeuille = within(screen.getByRole('group', { name: 'Réglages' })).getAllByRole('button')
       .find((bouton) => bouton.getAttribute('aria-current') === 'page')?.textContent?.trim()
-    fireEvent.click(plus)
+    fireEvent.click(avatar)
     return dansLaFeuille?.replace(/\d+$/, '')
   }
 
@@ -774,7 +860,7 @@ describe('reprendre où l’on s’était arrêté', () => {
   it('sans préférence, ouvre Bibliothèque quand le corpus a du contenu', async () => {
     history.replaceState(null, '', '/')
     await ouvrir()
-    expect(vueAffichee()).toBe('Bibliothèque')
+    expect(vueAffichee()).toBe('Réunions')
   })
 
   it('sans préférence, ouvre Transcrire quand le corpus est VIDE', async () => {
@@ -794,7 +880,7 @@ describe('reprendre où l’on s’était arrêté', () => {
     localStorage.setItem(CLE_VUE, 'chaussette')
     history.replaceState(null, '', '/')
     await ouvrir()
-    expect(vueAffichee()).toBe('Bibliothèque')
+    expect(vueAffichee()).toBe('Réunions')
   })
 
   it('MÉMORISE la vue de travail où l’on s’arrête', async () => {
@@ -835,7 +921,7 @@ describe('reprendre où l’on s’était arrêté', () => {
     history.replaceState(null, '', '/?vue=transcribe')
     await ouvrir()
     await waitFor(() => expect(localStorage.getItem(CLE_VUE)).toBe('transcribe'))
-    for (const detour of ['Corbeille', 'Maintenance']) {
+    for (const detour of ['Corbeille', 'Entretien']) {
       await ouvrirEcran(detour)
       await waitFor(() => expect(location.search).not.toContain('vue=transcribe'))
       // Rouvrir l'application sur la corbeille serait déroutant : on y va pour
@@ -882,21 +968,13 @@ describe('création de projet en modale', () => {
     return { urls, restaurer() { push.mockRestore(); replace.mockRestore() } }
   }
 
-  /** Ouvre la modale par le bouton « Nouveau projet » du panneau, et rend le dialogue. */
   async function ouvrirModale() {
     const user = userEvent.setup()
     await prete()
     await ouvrirModaleNouveauProjet(user)
-    const panneau = await screen.findByRole('navigation', { name: 'Projets de la bibliothèque' })
-    await waitFor(() => expect(within(panneau).getByRole('link', { name: /Non classé/ }))
-      .toHaveAttribute('aria-current', 'page'))
     const dialogue = await screen.findByRole('dialog', { name: 'Créer un projet' })
-    return { panneau, dialogue }
+    return { dialogue }
   }
-
-  /** Le projet consulté, tel que le panneau l'indique. */
-  const consulte = (panneau: HTMLElement) =>
-    within(panneau).getAllByRole('link').find((l) => l.getAttribute('aria-current') === 'page')?.textContent ?? ''
 
   it('ouvre une modale, et n’appelle PLUS prompt()', async () => {
     const prompt = vi.spyOn(window, 'prompt')
@@ -925,7 +1003,7 @@ describe('création de projet en modale', () => {
     await prete()
     await consulterProjet(user, /Climat/)
     await waitFor(() => expect(location.search).toContain(`projet=${CLIMAT}`))
-    const panneau = screen.getByRole('navigation', { name: 'Projets de la bibliothèque' })
+    const panneau = await ouvrirMenuProjets()
 
     const e = pisterEcritures()
     try {
@@ -934,7 +1012,7 @@ describe('création de projet en modale', () => {
       await user.click(within(dialogue).getByRole('button', { name: 'Annuler' }))
 
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-      expect(consulte(panneau)).toMatch(/Climat/)
+      expect(screen.getByRole('button', { name: 'Climat' })).toBeInTheDocument()
       expect(new URLSearchParams(location.search).get('projet')).toBe(CLIMAT)
       // Ni à la fin, ni entre-temps.
       expect(e.urls.filter((url) => url.includes('__new__'))).toEqual([])
@@ -943,11 +1021,11 @@ describe('création de projet en modale', () => {
 
   it('ÉCHAP ferme la modale', async () => {
     renderApp()
-    const { dialogue, panneau } = await ouvrirModale()
+    const { dialogue } = await ouvrirModale()
     fireEvent.keyDown(within(dialogue).getByLabelText('Nom du projet'), { key: 'Escape' })
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(consulte(panneau)).toMatch(/Non classé/)
+    expect(screen.getByRole('button', { name: 'Tous mes projets' })).toBeInTheDocument()
   })
 
   it('refuse un nom BLANC — le bouton reste inactif et rien n’est envoyé', async () => {
@@ -985,14 +1063,13 @@ describe('création de projet en modale', () => {
   })
 
   it('garde l’ERREUR et la saisie DANS la modale', async () => {
-    // C'est le cas qui motivait le lot : `alert()` refermé, le nom tapé était
-    // perdu, et il fallait rouvrir la boîte pour tout retaper.
+    // Le champ conserve la saisie après un refus de création.
     const user = userEvent.setup()
     const alerte = vi.spyOn(window, 'alert').mockImplementation(() => {})
     vi.mocked(createProject).mockRejectedValue(new Error('409 nom déjà pris'))
     try {
       renderApp()
-      const { dialogue, panneau } = await ouvrirModale()
+      const { dialogue } = await ouvrirModale()
       await user.type(within(dialogue).getByLabelText('Nom du projet'), 'Climat')
       await user.click(within(dialogue).getByRole('button', { name: 'Créer le projet' }))
 
@@ -1003,9 +1080,24 @@ describe('création de projet en modale', () => {
       expect(within(dialogue).getByLabelText('Nom du projet')).toHaveValue('Climat')
       expect(alerte).not.toHaveBeenCalled()
       // La portée n'a pas bougé, l'URL non plus.
-      expect(consulte(panneau)).toMatch(/Non classé/)
+      expect(screen.getByRole('button', { name: 'Tous mes projets' })).toBeInTheDocument()
       expect(location.search).not.toContain('__new__')
     } finally { alerte.mockRestore() }
+  })
+
+  it('envoie le type choisi à la création du projet', async () => {
+    const user = userEvent.setup()
+    vi.mocked(createProject).mockResolvedValue(
+      { id: CREE, project: 'Budget', name: 'Budget', kind: 'regular', count: 0, genre: 'steerco' })
+    renderApp()
+    const { dialogue } = await ouvrirModale()
+    const formulaire = within(dialogue)
+    expect(formulaire.getByRole('radio', { name: 'Réunion de projet' })).toBeChecked()
+    await user.type(formulaire.getByLabelText('Nom du projet'), 'Budget')
+    await user.click(formulaire.getByRole('radio', { name: 'Comité de pilotage' }))
+    await user.click(formulaire.getByRole('button', { name: 'Créer le projet' }))
+    await waitFor(() => expect(createProject).toHaveBeenCalledWith('Budget', 'steerco'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 
   it('une création RÉUSSIE ferme la modale et bascule sur le projet créé', async () => {
@@ -1020,14 +1112,14 @@ describe('création de projet en modale', () => {
     ])
 
     renderApp()
-    const { dialogue, panneau } = await ouvrirModale()
+    const { dialogue } = await ouvrirModale()
     await user.type(within(dialogue).getByLabelText('Nom du projet'), '  Budget  ')
     await user.click(within(dialogue).getByRole('button', { name: 'Créer le projet' }))
 
     // Le nom part TRIMÉ : l'API reçoit ce que l'utilisateur voulait écrire.
     await waitFor(() => expect(createProject).toHaveBeenCalledWith('Budget'))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    await waitFor(() => expect(consulte(panneau)).toMatch(/Budget/))
+    expect(await screen.findByRole('button', { name: 'Budget' })).toBeInTheDocument()
     await waitFor(() =>
       expect(new URLSearchParams(location.search).get('projet')).toBe(CREE))
   })
@@ -1043,7 +1135,7 @@ it('un membre ne voit pas la maintenance de toute la bibliothèque', async () =>
   await prete()
   // Ce qu'un membre atteint ne change pas : sa Corbeille et ses Doublons (aujourd'hui sous la Maintenance, avec ses deux onglets seulement),
   // jamais le diagnostic ni les reprises de toute la bibliothèque.
-  await ouvrirEcran('Maintenance')
+  await ouvrirEcran('Entretien')
   expect(await screen.findByRole('tab', { name: /Corbeille/ })).toBeInTheDocument()
   expect(screen.getByRole('tab', { name: /Doublons/ })).toBeInTheDocument()
   expect(screen.queryByRole('tab', { name: /État & index/ })).not.toBeInTheDocument()
@@ -1065,11 +1157,11 @@ it('un administrateur voit la maintenance et les projets sans propriétaire sign
 
   await prete()
   await consulterProjet(userEvent.setup(), /Non classé/)
-  const panneau = screen.getByRole('navigation', { name: 'Projets de la bibliothèque' })
+  const panneau = await ouvrirMenuProjets()
   expect(await within(panneau).findByRole('link', { name: /Ancien · sans propriétaire/ })).toBeInTheDocument()
   expect(within(panneau).getByRole('link', { name: /Non classé/ })).toBeInTheDocument()
-  fireEvent.click(screen.getByRole('button', { name: 'Plus' }))
-  expect(within(screen.getByRole('group', { name: /plus d.écrans/i })).getByRole('button', { name: /^Maintenance/ })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Réglages' }))
+  expect(within(screen.getByRole('group', { name: 'Réglages' })).getByRole('button', { name: /^Entretien/ })).toBeInTheDocument()
 })
 
 
@@ -1105,9 +1197,9 @@ describe('destination et consultation sont indépendantes', () => {
     expect(new URLSearchParams(location.search).get('projet')).toBe(DEFAUT)
 
     await user.click(within(screen.getByRole('navigation', { name: 'Navigation principale' }))
-      .getByRole('button', { name: 'Bibliothèque' }))
-    const panneau = await screen.findByRole('navigation', { name: 'Projets de la bibliothèque' })
-    expect(within(panneau).getByRole('link', { name: /Non classé/ })).toHaveAttribute('aria-current', 'page')
+      .getByRole('button', { name: 'Réunions' }))
+    const panneau = await ouvrirMenuProjets()
+    expect(within(panneau).getByRole('link', { name: /Tous mes projets/ })).toHaveAttribute('aria-current', 'page')
     expect(within(panneau).getByRole('link', { name: /Climat/ })).not.toHaveAttribute('aria-current')
   })
 
@@ -1172,21 +1264,21 @@ describe('destination et consultation sont indépendantes', () => {
 
 describe('les six autres écrans affichent la portée en lecture', () => {
   it.each(['Recherche', 'Assistant', 'Voix', 'Usage', 'Corbeille', 'Doublons'])(
-    '%s : la portée se lit, sans sélecteur, avec « Changer dans la Bibliothèque »', async (ecran) => {
+    '%s : la portée se lit, sans sélecteur, avec « Changer dans Réunions »', async (ecran) => {
       const user = userEvent.setup()
       history.replaceState(null, '', '/?vue=transcribe')
       renderApp()
       await prete()
-      const dock = screen.getByRole('navigation', { name: 'Navigation principale' })
+      const navigation = screen.getByRole('navigation', { name: 'Navigation principale' })
       await ouvrirEcran(ecran)
 
-      const lien = await screen.findByRole('link', { name: 'Changer dans la Bibliothèque' })
+      const lien = await screen.findByRole('link', { name: 'Changer dans Réunions' })
       expect(lien).toHaveAttribute('href', expect.stringContaining('vue=library'))
       // Aucun sélecteur de projet : la consultation se choisit à UN seul endroit.
       expect(screen.queryByRole('combobox', { name: /projet/i })).toBeNull()
 
       await user.click(lien)
-      await waitFor(() => expect(within(dock).getByRole('button', { name: 'Bibliothèque' }))
+      await waitFor(() => expect(within(navigation).getByRole('button', { name: 'Réunions' }))
         .toHaveAttribute('aria-current', 'page'))
     })
 
@@ -1207,64 +1299,47 @@ describe('les six autres écrans affichent la portée en lecture', () => {
 })
 
 
-describe('mobile : tiroir des projets et dock', () => {
-  it('le bouton menu ouvre le tiroir ; choisir un projet le ferme et rend le focus au bouton', async () => {
+describe('le menu Projets et le menu de l’avatar', () => {
+  it('choisir un projet ferme le menu et rend le focus au bouton du projet choisi', async () => {
     const user = userEvent.setup()
     history.replaceState(null, '', '/?vue=library')
     renderApp()
     await prete()
-    const menu = await screen.findByRole('button', { name: 'Ouvrir les projets' })
+    const menu = await screen.findByRole('button', { name: 'Tous mes projets' })
     await user.click(menu)
 
-    const tiroir = await screen.findByRole('dialog', { name: 'Projets de la bibliothèque' })
-    await user.click(within(tiroir).getByRole('link', { name: /Climat/ }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Projets de la bibliothèque' })).toBeNull())
+    const dialogue = await screen.findByRole('dialog', { name: 'Projets' })
+    await user.click(within(dialogue).getByRole('link', { name: /Climat/ }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Projets' })).toBeNull())
     expect(new URLSearchParams(location.search).get('projet')).toBe('01KY243SVQMK79ZY6TVJW2Q3Y0')
-    await waitFor(() => expect(menu).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Climat' })).toHaveFocus())
   })
 
-  it('« Plus » ouvre les écrans secondaires : chacun est à deux touches', async () => {
+  it('le menu de l’avatar ouvre les écrans secondaires : chacun est à deux touches', async () => {
     const user = userEvent.setup()
     history.replaceState(null, '', '/?vue=library')
     renderApp()
     await prete()
-    const dock = screen.getByRole('navigation', { name: 'Navigation principale' })
-    await user.click(within(dock).getByRole('button', { name: 'Plus' }))
-    await user.click(within(screen.getByRole('group', { name: /plus d.écrans/i })).getByRole('button', { name: 'Voix' }))
+    await user.click(screen.getByRole('button', { name: 'Réglages' }))
+    await user.click(within(screen.getByRole('group', { name: 'Réglages' })).getByRole('button', { name: 'Voix' }))
     await waitFor(() => expect(location.search).toContain('vue=voices'))
   })
 })
 
 
-describe('le panneau des projets se souvient de son état (par compte)', () => {
-  it('replié, il le reste après un rechargement ; déplié, de même', async () => {
-    const user = userEvent.setup()
-    vi.mocked(getEtatAuth).mockResolvedValue({
-      installation_requise: false, connecte: true, utilisateur: { identifiant: 'alice', admin: false } })
-    history.replaceState(null, '', '/?vue=library')
-    const premier = renderApp()
-    await prete()
-    await user.click(await screen.findByRole('button', { name: 'Replier le panneau' }))
-    expect(localStorage.getItem('memoglyph.panneau.replie.alice')).toBe('1')
-    expect(localStorage.getItem('memoglyph.panneau.replie.bruno')).toBeNull()
-    premier.unmount()
+it('le menu Projets se ferme au rechargement et garde la portée explicitement choisie', async () => {
+  const user = userEvent.setup()
+  history.replaceState(null, '', '/?vue=library')
+  const premier = renderApp()
+  await consulterProjet(user, /Climat/)
+  await ouvrirMenuProjets(user)
+  expect(screen.getByRole('dialog', { name: 'Projets' })).toBeVisible()
+  premier.unmount()
 
-    history.replaceState(null, '', '/?vue=library')
-    const second = renderApp()
-    await prete()
-    // Replié au retour : le bouton propose de le déplier.
-    await user.click(await screen.findByRole('button', { name: 'Déplier le panneau' }))
-    expect(localStorage.getItem('memoglyph.panneau.replie.alice')).toBe('0')
-    second.unmount()
-
-    history.replaceState(null, '', '/?vue=library')
-    renderApp()
-    await prete()
-    expect(await screen.findByRole('button', { name: 'Replier le panneau' })).toBeInTheDocument()
-  })
+  renderApp()
+  expect(await screen.findByRole('button', { name: 'Climat' })).toHaveAttribute('aria-expanded', 'false')
+  expect(screen.queryByRole('dialog', { name: 'Projets' })).not.toBeInTheDocument()
 })
-
-
 
 /**
  * Les traitements visibles depuis n'importe quel écran.
@@ -1402,10 +1477,10 @@ describe('la largeur de la page', () => {
     const main = () => container.querySelector('main.app-main')!
     expect(main()).toHaveClass('app-main--bibliotheque')
     for (const ecran of ['Transcrire', 'Recherche', 'Assistant']) {
-      await user.click(within(screen.getByRole('navigation', { name: 'Navigation principale' })).getByRole('button', { name: ecran }))
+      await ouvrirEcran(ecran)
       expect(main()).not.toHaveClass('app-main--bibliotheque')
     }
-    await user.click(within(screen.getByRole('navigation', { name: 'Navigation principale' })).getByRole('button', { name: 'Bibliothèque' }))
+    await user.click(within(screen.getByRole('navigation', { name: 'Navigation principale' })).getByRole('button', { name: 'Réunions' }))
     expect(main()).toHaveClass('app-main--bibliotheque')
   })
 })

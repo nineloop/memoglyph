@@ -2,8 +2,8 @@
 // - ils apparaissent SOUS LEUR NOM (jamais « Cloud privé ») partout où les fournisseurs prêts apparaissent, en français et en
 //   anglais ; non prêts, ils sont absents ;
 // - un refus « modèle gratuit » (403 à corps plat) se dit par sa phrase, dans la langue de l'interface, pour la régénération,
-//   la transcription, la relance des faits et l'assistant ; tout autre refus reste comme avant ; un 429 de travail reste « occupé ».
-import { render, screen, fireEvent, within, waitFor } from '@testing-library/react'
+//   la rédaction, la relance des faits et l'assistant ; tout autre refus reste comme avant ; un 429 de travail reste « occupé ».
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -61,11 +61,11 @@ const gratuit = () => new ModeleGratuitError()
 
 // ---------- Régénérer ----------
 
-function monterRegenerer(langue: 'fr' | 'en' = 'fr') {
+function monterRegenerer(langue: 'fr' | 'en' = 'fr', redaction = false) {
   return render(
     <LangProvider initiale={langue}>
       <TraitementsContext.Provider value={{ liste: null, rafraichir: vi.fn(), suivre: vi.fn() }}>
-        <RegenererCompteRendu name="reunion.md" documentScope="all" />
+        <RegenererCompteRendu name="reunion.md" documentScope="all" redaction={redaction} />
       </TraitementsContext.Provider>
     </LangProvider>, { wrapper: avecConfirmation })
 }
@@ -207,47 +207,37 @@ function choisirFichier(conteneur: HTMLElement) {
   fireEvent.change(entree, { target: { files: [new File(['audio'], 'sample.mp3', { type: 'audio/mpeg' })] } })
 }
 
-describe('Transcrire : OpenRouter et Groq', () => {
-  it.each(['fr', 'en'] as const)('prêts : deux lignes sous leur nom, jamais « cloud privé » ; choisir OpenRouter règle le rapport (%s)', async (langue) => {
+describe('Rédiger : OpenRouter et Groq', () => {
+  it.each(['fr', 'en'] as const)('propose les deux fournisseurs sous leur nom et transmet le choix (%s)', async (langue) => {
     const c = CATALOGUES[langue]
-    const user = userEvent.setup()
-    vi.mocked(submitTranscribe).mockResolvedValue('job-1')
-    vi.mocked(streamJob).mockImplementation(() => vi.fn())
-    const { container } = render(<LangProvider initiale={langue}><TranscribePanel config={configTranscrire} onCompleted={vi.fn()} /></LangProvider>, { wrapper: avecConfirmation })
-    choisirFichier(container)
-    await user.click(screen.getByRole('button', { name: c['fournisseur.enLigne'] }))
-    const selecteur = screen.getByRole('group', { name: c['transcribe.mode.label'] })
-    expect(within(selecteur).getByRole('radio', { name: /OpenRouter/ })).toBeTruthy()
-    expect(within(selecteur).getByRole('radio', { name: /Groq/ })).toBeTruthy()
-    expect(screen.queryByText(/cloud privé|private cloud/i)).toBeNull()
-    await user.click(within(selecteur).getByRole('radio', { name: /OpenRouter/ }))
-    await user.click(screen.getByRole('button', { name: c['transcribe.submit'] }))
-    await waitFor(() => expect(submitTranscribe).toHaveBeenCalled())
-    expect(vi.mocked(submitTranscribe).mock.calls[0][1]).toMatchObject({ engine: 'whisper', llm_provider: 'openrouter' })
+    monterRegenerer(langue, true)
+    await userEvent.click(screen.getByRole('button', { name: c['regenerer.write'] }))
+    const openrouter = await screen.findByRole('radio', { name: /OpenRouter/ })
+    expect(screen.getByRole('radio', { name: /Groq/ })).toBeInTheDocument()
+    expect(screen.queryByText(/cloud privé|private cloud/i)).not.toBeInTheDocument()
+    await userEvent.click(openrouter)
+    await userEvent.click(screen.getByRole('button', { name: c['regenerer.writeLaunch'] }))
+    await confirmerLaFenetre(userEvent)
+    expect(lancerCompteRendu).toHaveBeenCalledWith('reunion.md', 'all', 'openrouter')
   })
 
-  it.each(['fr', 'en'] as const)('un refus « modèle gratuit » dit sa phrase (%s)', async (langue) => {
+  it.each(['fr', 'en'] as const)('affiche le refus du modèle gratuit sans texte brut (%s)', async (langue) => {
     const c = CATALOGUES[langue]
-    const user = userEvent.setup()
-    const { container } = render(<LangProvider initiale={langue}><TranscribePanel config={configTranscrire} onCompleted={vi.fn()} /></LangProvider>, { wrapper: avecConfirmation })
-    choisirFichier(container)
-    await user.click(screen.getByRole('button', { name: c['fournisseur.enLigne'] }))
-    const selecteur = screen.getByRole('group', { name: c['transcribe.mode.label'] })
-    await user.click(within(selecteur).getByRole('radio', { name: /OpenRouter/ }))
-    vi.mocked(submitTranscribe).mockRejectedValueOnce(gratuit())
-    await user.click(screen.getByRole('button', { name: c['transcribe.submit'] }))
-    const alerte = await screen.findByRole('alert')
-    expect(alerte.textContent).toContain(PHRASE[langue])
-    expect(alerte.textContent).not.toMatch(/HTTP|detail/)
+    vi.mocked(lancerCompteRendu).mockRejectedValueOnce(gratuit())
+    monterRegenerer(langue, true)
+    await userEvent.click(screen.getByRole('button', { name: c['regenerer.write'] }))
+    await userEvent.click(await screen.findByRole('radio', { name: /OpenRouter/ }))
+    await userEvent.click(screen.getByRole('button', { name: c['regenerer.writeLaunch'] }))
+    await confirmerLaFenetre(userEvent)
+    expect(await screen.findByRole('alert')).toHaveTextContent(PHRASE[langue])
   })
+})
 
+describe('Transcrire : refus du dépôt', () => {
   it('un autre 403 garde son texte', async () => {
     const user = userEvent.setup()
     const { container } = render(<LangProvider initiale="fr"><TranscribePanel config={configTranscrire} onCompleted={vi.fn()} /></LangProvider>, { wrapper: avecConfirmation })
     choisirFichier(container)
-    await user.click(screen.getByRole('button', { name: 'En ligne' }))
-    const selecteur = screen.getByRole('group', { name: 'Où traiter' })
-    await user.click(within(selecteur).getByRole('radio', { name: /OpenRouter/ }))
     vi.mocked(submitTranscribe).mockRejectedValueOnce(new Error('HTTP 403: {"detail":"autre"}'))
     await user.click(screen.getByRole('button', { name: 'Lancer la transcription' }))
     expect((await screen.findByRole('alert')).textContent).toContain('L’envoi n’a pas pu aboutir.')

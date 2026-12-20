@@ -7,6 +7,7 @@ import { filtrerProjets, initiales } from '../lib/navigationEtat'
 import { libelleProjet } from '../lib/libelleProjet'
 import { ecrireUrl } from '../lib/urlState'
 import { Icon } from './Icon'
+import type { IconName } from './Icon'
 
 /**
  * Le panneau des projets de la Bibliothèque.
@@ -25,6 +26,7 @@ type PropsListe = {
   /** Identifiant consulté : un projet, `all` ou `shared` (les partages reçus). */
   consulte: string
   replie?: boolean
+  dansMenu?: boolean
   surConsulter: (cible: string) => void
   surNouveau: () => void
 }
@@ -38,7 +40,7 @@ function Lien({ cible, nom, detail, consulte, replie, surConsulter, icone, avecI
   consulte: string
   replie: boolean
   surConsulter: (cible: string) => void
-  icone?: 'folder' | 'users'
+  icone?: IconName
   /** Replié, un vrai projet montre ses initiales : des icônes identiques ne disent pas lequel est lequel. */
   avecInitiales?: boolean
 }) {
@@ -61,7 +63,7 @@ function Lien({ cible, nom, detail, consulte, replie, surConsulter, icone, avecI
   )
 }
 
-export function ProjetsListe({ projets, recus, consulte, replie = false, surConsulter, surNouveau }: PropsListe) {
+export function ProjetsListe({ projets, recus, consulte, replie = false, dansMenu = false, surConsulter, surNouveau }: PropsListe) {
   const { t } = useLang()
   const [filtre, setFiltre] = useState('')
   // Les noms sont ceux qu'on AFFICHE : la réception du système suit la langue, et le filtre aussi.
@@ -71,14 +73,18 @@ export function ProjetsListe({ projets, recus, consulte, replie = false, surCons
   const total = avecId.reduce((somme, p) => somme + p.count, 0)
   const boite = avecId.find((p) => p.kind === 'inbox')
   const reguliers = filtrerProjets(avecId.filter((p) => p.kind !== 'inbox'), filtre)
-  const partages = filtrerProjets(
-    recus.filter((p) => p.type === 'projet').map((p) => ({ ...p, name: p.nom ?? p.cible })), filtre)
+  const projetsRecus = recus.filter((p) => p.type === 'projet').map((p) => ({ ...p, name: p.nom ?? p.cible }))
+  const partages = filtrerProjets(projetsRecus, filtre)
+  const voirFiltre = !replie && (!dansMenu || avecId.length + projetsRecus.length >= 8)
+  const partageIsole = dansMenu && recus.length === 1 && recus[0].type === 'reunion' ? recus[0] : undefined
+  const aggregate = !filtre.trim() && (dansMenu ? recus.length >= 2 : recus.length > 0)
+  const montrerPartages = aggregate || partages.length > 0 || (partageIsole && !filtre.trim())
   const montrerTous = !filtre.trim() || filtrerProjets([{ name: t('scope.allMine') }], filtre).length > 0
   const montrerBoite = boite && (!filtre.trim() || filtrerProjets([boite], filtre).length > 0)
 
   return (
     <>
-      {!replie && (
+      {voirFiltre && (
         <input className="search projets-filtre" type="search" value={filtre}
                aria-label={t('nav.panel.filter')} placeholder={t('nav.panel.filter')}
                onChange={(e) => setFiltre(e.target.value)} />
@@ -87,11 +93,11 @@ export function ProjetsListe({ projets, recus, consulte, replie = false, surCons
         <ul className="projets-liste">
           {montrerTous && (
             <li><Lien cible={PORTEE_TOUS} nom={t('scope.allMine')} detail={String(total)} consulte={consulte}
-                      replie={replie} surConsulter={surConsulter} /></li>
+                      replie={replie} icone={dansMenu ? 'meetings' : undefined} surConsulter={surConsulter} /></li>
           )}
           {montrerBoite && boite && (
             <li><Lien cible={boite.id!} nom={boite.name} avecInitiales detail={String(boite.count)} consulte={consulte}
-                      replie={replie} surConsulter={surConsulter} /></li>
+                      replie={replie} icone={dansMenu ? 'unclassified' : undefined} surConsulter={surConsulter} /></li>
           )}
         </ul>
         {reguliers.length > 0 && (
@@ -105,18 +111,26 @@ export function ProjetsListe({ projets, recus, consulte, replie = false, surCons
             </ul>
           </>
         )}
-        {recus.length > 0 && (
+        {montrerPartages && (
           <>
             {!replie && <h3 className="projets-groupe">{t('nav.group.shared')}</h3>}
             <ul className="projets-liste">
-              {!filtre.trim() && (
+              {aggregate && (
                 <li><Lien cible={PORTEE_PARTAGES} nom={t('nav.group.sharedAll')} consulte={consulte} icone="users"
                           replie={replie} surConsulter={surConsulter} /></li>
               )}
               {partages.map((p) => (
-                <li key={p.id}><Lien cible={p.cible} avecInitiales nom={p.name} detail={p.proprietaire} consulte={consulte}
-                                     icone="users" replie={replie} surConsulter={surConsulter} /></li>
+                <li key={p.id}><Lien cible={p.cible} avecInitiales nom={p.name}
+                                     detail={dansMenu ? t('library.project.from', { nom: p.proprietaire }) : p.proprietaire}
+                                     consulte={consulte} icone={dansMenu ? 'read-only' : 'users'}
+                                     replie={replie} surConsulter={surConsulter} /></li>
               ))}
+              {partageIsole && !filtre.trim() && (
+                <li><a href={ecrireUrl({ vue: 'library', projet: PORTEE_PARTAGES, reunion: partageIsole.cible })}>
+                  <Icon name="read-only" /><span className="projet-nom">{partageIsole.nom ?? t('library.title')}</span>
+                  <span className="projet-detail">{t('library.project.from', { nom: partageIsole.proprietaire })}</span>
+                </a></li>
+              )}
             </ul>
           </>
         )}

@@ -24,6 +24,7 @@ type Props = { name: string
    * prop serait oubliée par le prochain appelant, et l'oubli est muet.
    */
   documentScope: string
+  revision?: number
   /** Titre lisible pour le mini-lecteur « en cours d'écoute » (repli : le nom). */
   title?: string
   onBack: () => void; backLabel?: string
@@ -57,7 +58,7 @@ function timestampSeconds(value?: string | null): number | null {
 }
 
 export function TranscriptReader({
-  name, documentScope, title, onBack, backLabel, hideBack = false,
+  name, documentScope, revision, title, onBack, backLabel, hideBack = false,
   embedded = false, initialTimestamp = null, lancer = false, actionCompteRendu, surHorodatage, onArchive,
 }: Props) {
   const { t, lang } = useLang()
@@ -92,8 +93,11 @@ export function TranscriptReader({
 
   useEffect(() => {
     setDetail(null); setReportTimestamp(null)
-    setError('')
     positionedPassage.current = ''
+  }, [name, documentScope])
+
+  useEffect(() => {
+    setError('')
     // Sans ce catch explicite, une erreur laissait « Chargement… » à l'écran
     // indéfiniment, sans jamais dire ce qui n'allait pas.
     const request = beginDetail()
@@ -104,7 +108,7 @@ export function TranscriptReader({
       })
     return () => invalidateDetail(request)
   }, [
-    beginDetail, documentScope, invalidateDetail, isCurrentDetail, name, t, lang,
+    beginDetail, documentScope, invalidateDetail, isCurrentDetail, name, revision, t, lang,
   ])
 
   const audioOk = Boolean(detail?.has_audio)

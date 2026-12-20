@@ -42,6 +42,7 @@ from enum import Enum
 from typing import Protocol
 
 from .artifacts import Rapport, scrub
+from .config import WHISPER_MODEL
 from .stt_base import Transcript
 
 
@@ -228,6 +229,18 @@ class UncheckedPolicy:
             policy_version=self.version,
             reason=self.reason,
         )
+
+
+@dataclass(frozen=True)
+class CoherePolicy(UncheckedPolicy):
+    """Applique le détecteur de Whisper à ses seuls transcrits de repli."""
+
+    whisper: ArtifactPolicy
+
+    def apply(self, transcript: Transcript) -> tuple[Transcript, ArtifactAssessment]:
+        if transcript.model_servi == WHISPER_MODEL:
+            return apply_policy(self.whisper, transcript)
+        return super().apply(transcript)
 
 
 # Un jeton (clé d'API, identifiant long) n'a rien à faire dans un `.md` que

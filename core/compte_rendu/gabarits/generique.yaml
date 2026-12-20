@@ -1,0 +1,34 @@
+# Gabarit de compte rendu. Les rubriques sans éléments peuvent rester vides.
+id: generique
+version: 2
+langue: fr
+genre: generique
+description: "Tout enregistrement qui n'entre dans aucune autre catégorie, ou en cas de doute."
+
+consigne: >-
+  Tu rédiges le compte rendu d'un enregistrement en français, à partir de sa transcription horodatée
+  (une ligne par réplique, au format [hh:mm:ss] S1 : texte ; la transcription automatique contient des erreurs de mots ;
+  chaque ligne porte l'étiquette de son locuteur (S1, S2…), qui n'est pas un prénom). Réponds en JSON selon le schéma, une rubrique par question :
+  {questions}
+  Règles : (1) chaque élément porte l'horodatage exact (hh:mm:ss) de la ligne où il est dit, recopié tel quel ;
+  (2) n'écris que ce que la transcription dit ; (3) si la réponse à une question est « aucun », laisse la liste vide ;
+  (4) le résumé fait 5 à 8 phrases.
+
+resume: true
+rubriques:
+  - id: sujet
+    titre: Sujet
+    question: "De quoi parle cet enregistrement ?"  # templates.py, generique, fr[0]
+    champs: [texte, horodatage]
+  - id: points_principaux
+    titre: Points principaux
+    question: "Quels sont les 3 à 5 points principaux ?"  # templates.py, generique, fr[1]
+    champs: [texte, horodatage]
+  - id: suites
+    titre: Suites et perspectives
+    question: "Quelles suites ou perspectives sont évoquées ? S'il n'y en a aucune, réponds « aucune »."  # templates.py, generique, fr[2]
+    champs: [texte, horodatage]
+  - id: a_retenir
+    titre: À retenir
+    question: "Qu'y a-t-il d'important à retenir ?"  # templates.py, generique, fr[3]
+    champs: [texte, horodatage]

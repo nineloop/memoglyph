@@ -1,3 +1,4 @@
+import { translate } from '../lib/i18n'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -92,7 +93,7 @@ it('restaure explicitement un élément dans son projet d’origine', async () =
   render(<TrashPanel viewScope="project-1" />, { wrapper: avecConfirmation })
   await screen.findByText('Réunion produit')
 
-  await user.click(screen.getByRole('button', { name: 'Restaurer « Réunion produit »' }))
+  await user.click(screen.getByRole('button', { name: translate('fr', 'trash.restore.aria', { titre: 'Réunion produit' }) }))
 
   expect(restoreTrashItem).toHaveBeenCalledWith('réunion.md', 'project-1')
   expect(await screen.findByText(/restauré dans « Client »/)).toBeInTheDocument()
@@ -105,10 +106,10 @@ it('nomme toutes les traces détruites avant une suppression définitive', async
   await screen.findByText('Réunion produit')
 
   await user.click(screen.getByRole('button', {
-    name: 'Supprimer définitivement « Réunion produit — compte rendu »',
+    name: translate('fr', 'trash.delete.aria', { titre: 'Réunion produit — compte rendu' }),
   }))
 
-  expect(await fenetreDeConfirmation()).toHaveAccessibleName('Supprimer définitivement « Réunion produit — compte rendu » ?')
+  expect(await fenetreDeConfirmation()).toHaveAccessibleName(translate('fr', 'trash.delete.titre', { titre: 'Réunion produit — compte rendu' }))
   expect(await phraseDeLaFenetre()).toContain('le Markdown archivé, l’index, les profils de voix et les archives audio')
   expect(within(await fenetreDeConfirmation()).getByRole('button', { name: 'Supprimer définitivement' })).toBeInTheDocument()
   expect(deleteTrashItem).not.toHaveBeenCalled()
@@ -122,7 +123,7 @@ it('une suppression définitive REFUSÉE ne supprime rien', async () => {
   render(<TrashPanel viewScope="project-1" />, { wrapper: avecConfirmation })
   await screen.findByText('Réunion produit')
 
-  await user.click(screen.getByRole('button', { name: 'Supprimer définitivement « Réunion produit — compte rendu »' }))
+  await user.click(screen.getByRole('button', { name: translate('fr', 'trash.delete.aria', { titre: 'Réunion produit — compte rendu' }) }))
   await refuser(user)
 
   aucuneFenetreDeConfirmation()
@@ -154,7 +155,7 @@ it('vide seulement la portée affichée et annonce les échecs reprenables', asy
 
   await user.click(screen.getByRole('button', { name: 'Vider cette corbeille' }))
 
-  expect(await fenetreDeConfirmation()).toHaveAccessibleName(/2 éléments du projet « Client »/)
+  expect(await fenetreDeConfirmation()).toHaveAccessibleName(translate('fr', 'trash.empty.titre', { label: translate('fr', 'trash.empty.label.project.other', { n: 2, scope: 'Client' }) }))
   expect(emptyTrash).not.toHaveBeenCalled()
   await confirmerLaFenetre(user)
   expect(emptyTrash).toHaveBeenCalledWith('project-1')

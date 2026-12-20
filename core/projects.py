@@ -18,19 +18,20 @@ from __future__ import annotations
 
 import os
 import threading
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Collection, Optional, Union
 
 import yaml
 
-from . import docid
+from . import docid, templates
 
 MANIFEST_NAME = ".memoglyph-project.yaml"
 MANIFEST_VERSION = 2
 _VERSIONS_LUES = (1, 2)
 INBOX_NAME = "Non classé"
+GENRE_DEFAUT = "projet"
 _KINDS = {"inbox", "regular"}
 _LOCK = threading.RLock()
 
@@ -47,6 +48,7 @@ class Project:
     kind: str
     version: int = MANIFEST_VERSION
     owner: Optional[str] = None
+    genre: Optional[str] = None
 
     def payload(self) -> dict:
         # `version` en tête : un lecteur sait immédiatement quel contrat lire.
@@ -65,6 +67,12 @@ def meme_compte(a: Optional[str], b: Optional[str]) -> bool:
 
 def manifest_path(directory: Path) -> Path:
     return Path(directory) / MANIFEST_NAME
+
+
+def valider_genre(genre: object) -> str:
+    if not isinstance(genre, str) or genre not in templates.GENRES:
+        raise ProjectManifestError("Genre de compte rendu inconnu.")
+    return genre
 
 
 def load(directory: Path) -> Project:
@@ -86,7 +94,7 @@ def load(directory: Path) -> Project:
     if not isinstance(name, str) or not name.strip():
         raise ProjectManifestError(f"Nom de projet invalide dans {path}")
     kind = raw.get("kind")
-    if kind not in _KINDS:
+    if not isinstance(kind, str) or kind not in _KINDS:
         raise ProjectManifestError(f"Type de projet invalide dans {path}: {kind!r}")
     created_at = raw.get("created_at")
     if not created_at:
@@ -94,9 +102,13 @@ def load(directory: Path) -> Project:
     owner = raw.get("owner") if raw["version"] >= 2 else None
     if owner is not None and (not isinstance(owner, str) or not owner.strip()):
         raise ProjectManifestError(f"Propriétaire invalide dans {path}: {owner!r}")
+    genre = raw.get("genre", GENRE_DEFAUT)
+    if kind != "regular" or not isinstance(genre, str) or genre not in templates.GENRES:
+        genre = None
     return Project(
         id=raw["id"], name=name.strip(), created_at=str(created_at),
         kind=kind, version=raw["version"], owner=owner,
+        genre=genre,
     )
 
 
@@ -117,18 +129,20 @@ def _write(directory: Path, project: Project) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def _new(name: str, kind: str, owner: Optional[str] = None) -> Project:
+def _new(name: str, kind: str, owner: Optional[str] = None, genre: str = GENRE_DEFAUT) -> Project:
     return Project(
         id=docid.nouveau(),
         name=name,
         created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
         kind=kind,
         owner=owner,
+        genre=valider_genre(genre) if kind == "regular" else None,
     )
 
 
 def create(
     directory: Path, *, name: str, kind: str = "regular", owner: Optional[str] = None,
+    genre: str = GENRE_DEFAUT,
 ) -> Project:
     """Crée un projet ou relit l'identité déjà présente dans ce dossier."""
     if kind not in _KINDS:
@@ -143,13 +157,14 @@ def create(
                     f"Le dossier {directory} appartient déjà au projet {existing.name!r}"
                 )
             return existing
-        project = _new(name, kind, owner)
+        project = _new(name, kind, owner, genre)
         _write(directory, project)
         return project
 
 
 def create_owned(
     root: Path, *, name: str, owner: str, kind: str = "regular", dossier: Optional[str] = None,
+    genre: str = GENRE_DEFAUT,
 ) -> tuple[Path, Project]:
     """Crée le projet `name` de `owner` dans un dossier libre de `root`.
 
@@ -166,7 +181,7 @@ def create_owned(
             if not manifest_path(directory).exists():
                 if directory.exists() and any(directory.iterdir()):
                     continue
-                return directory, create(directory, name=name, kind=kind, owner=owner)
+                return directory, create(directory, name=name, kind=kind, owner=owner, genre=genre)
             existing = load(directory)
             if existing.name == name and existing.kind == kind and meme_compte(existing.owner, owner):
                 return directory, existing
@@ -175,10 +190,22 @@ def create_owned(
 
 def _avec_proprietaire(project: Project, owner: str) -> Project:
     """Le même projet, même identité, attribué à `owner`, en manifeste version 2."""
-    return Project(
-        id=project.id, name=project.name, created_at=project.created_at,
-        kind=project.kind, version=MANIFEST_VERSION, owner=owner,
-    )
+    return replace(project, version=MANIFEST_VERSION, owner=owner)
+
+
+def fixer_genre(directory: Path, projet: Project, genre: str) -> Project:
+    """Relit puis met à jour le genre sur le manifeste du projet résolu."""
+    genre = valider_genre(genre)
+    with _LOCK:
+        courant = load(directory)
+        if (courant.id, courant.owner) != (projet.id, projet.owner):
+            raise ProjectManifestError("Le projet a changé.")
+        if courant.kind != "regular":
+            raise ProjectManifestError("Une réunion non classée utilise une suggestion de genre.")
+        if courant.genre != genre:
+            courant = replace(courant, genre=genre)
+            _write(directory, courant)
+        return courant
 
 
 def all_projects(root: Path) -> list[tuple[Path, Project]]:

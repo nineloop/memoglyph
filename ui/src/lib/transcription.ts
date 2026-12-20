@@ -39,3 +39,11 @@ export function validateMediaFile(
 export function documentBody(content: string): string {
   return content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
 }
+
+export function dureeCourte(total: number): string {
+  const secondes = Math.floor(total)
+  const minutes = Math.floor(secondes / 60)
+  const reste = secondes % 60
+  if (!minutes) return `${reste} s`
+  return reste ? `${minutes} min ${reste} s` : `${minutes} min`
+}

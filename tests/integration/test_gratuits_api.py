@@ -113,24 +113,20 @@ def pipeline_inerte(monkeypatch):
     return lances
 
 
-@pytest.mark.parametrize("champs", [{"report_on": "true"}, {"report_on": "false", "profile": "true"}],
-                         ids=["compte_rendu", "profil"])
 def test_la_transcription_refuse_un_gratuit_pour_un_ultra_autorise_sans_rien_recevoir(
-        champs, client, inbox, transport, monkeypatch, tmp_path, pipeline_inerte) -> None:
+        client, inbox, transport, monkeypatch, tmp_path, pipeline_inerte) -> None:
     _prets(monkeypatch, GRATUIT, ["openrouter"])
     monkeypatch.setattr(sensitivity, "autorise", lambda proprietaire: True)       # le cloud est autorisé : c'est la règle des gratuits
-    reponse = _transcrire(client, sensitivity_level="ultra_confidential", llm_provider="openrouter", **champs)
+    reponse = _transcrire(client, sensitivity_level="ultra_confidential", llm_provider="openrouter", profile="true")
     _est_le_refus_des_gratuits(reponse)
     assert not (tmp_path / "uploads").exists(), "rien n'a été reçu ni écrit"
     assert pipeline_inerte == [] and client.get("/api/jobs").json()["traitements"] == []
 
 
-@pytest.mark.parametrize("champs", [{"report_on": "true"}, {"report_on": "false", "profile": "true"}],
-                         ids=["compte_rendu", "profil"])
 def test_la_transcription_accepte_un_gratuit_pour_un_confidentiel(
-        champs, client, inbox, monkeypatch, pipeline_inerte) -> None:
+        client, inbox, monkeypatch, pipeline_inerte) -> None:
     _prets(monkeypatch, GRATUIT, ["openrouter"])
-    reponse = _transcrire(client, sensitivity_level="confidential", llm_provider="openrouter", **champs)
+    reponse = _transcrire(client, sensitivity_level="confidential", llm_provider="openrouter", profile="true")
     assert reponse.status_code == 200 and reponse.json()["job_id"]
 
 
@@ -151,14 +147,14 @@ def test_la_transcription_sans_compte_rendu_ni_profil_ne_concerne_pas_le_modele(
 def test_la_transcription_accepte_ce_que_la_regle_ne_vise_pas(
         nom, modele, sensibilite, client, inbox, monkeypatch, pipeline_inerte) -> None:
     _prets(monkeypatch, modele)
-    reponse = _transcrire(client, sensitivity_level=sensibilite, llm_provider=nom, report_on="true")
+    reponse = _transcrire(client, sensitivity_level=sensibilite, llm_provider=nom, profile="true")
     assert reponse.status_code == 200 and reponse.json()["job_id"]
 
 
 def test_l_ultra_non_autorise_garde_la_phrase_du_nuage_et_pas_le_code_des_gratuits(
         client, inbox, monkeypatch, tmp_path, pipeline_inerte) -> None:
     _prets(monkeypatch, GRATUIT, ["openrouter"])
-    reponse = _transcrire(client, sensitivity_level="ultra_confidential", llm_provider="openrouter", report_on="true")
+    reponse = _transcrire(client, sensitivity_level="ultra_confidential", llm_provider="openrouter", profile="true")
     assert reponse.status_code == 403 and reponse.json() == {"detail": sensitivity.REFUS_CLOUD, "code": "cloud.refused"}
     assert not (tmp_path / "uploads").exists()
 
@@ -167,52 +163,50 @@ def test_l_ultra_autorise_au_nuage_est_refuse_quand_meme_par_la_regle_des_gratui
         client, inbox, monkeypatch, tmp_path, pipeline_inerte) -> None:
     _prets(monkeypatch, GRATUIT, ["openrouter"])
     monkeypatch.setattr(sensitivity, "autorise", lambda proprietaire: True)
-    reponse = _transcrire(client, sensitivity_level="ultra_confidential", llm_provider="openrouter", report_on="true")
+    reponse = _transcrire(client, sensitivity_level="ultra_confidential", llm_provider="openrouter", profile="true")
     _est_le_refus_des_gratuits(reponse)
     assert not (tmp_path / "uploads").exists()
 
 
-# ---------- Compte rendu : la route synchrone, la route par traitement ----------
+# ---------- Compte rendu par traitement ----------
 
-def _routes_compte_rendu(nom):
-    return [
-        ("synchrone", f"/api/transcript/{nom}/report"),
-        ("traitement", f"/api/transcript/{nom}/report/jobs"),
-    ]
+# Garder chaque verdict de la règle des modèles gratuits sur le dépôt de traitement.
+# La matrice dupliquait chaque cas pour la route synchrone retirée et pour /report/jobs.
+def _deposer_compte_rendu(client, nom, portee, fournisseur):
+    return client.post(f"/api/transcript/{nom}/report/jobs", params={"view_scope": portee},
+                       json={"llm_provider": fournisseur})
 
 
-@pytest.mark.parametrize("route", ["synchrone", "traitement"])
 def test_le_compte_rendu_accepte_un_gratuit_pour_un_confidentiel(
-        route, client, isolated_stores, inbox, monkeypatch) -> None:
+        client, isolated_stores, inbox, monkeypatch) -> None:
     from core import report
     vus: list = []
-    monkeypatch.setattr(report, "generate_report", lambda nom, **k: vus.append(k["provider"]) or {"ok": 1})
+    monkeypatch.setattr(report, "generate_report", lambda nom, **k: vus.append(k["provider"]) or {"name": "cr.md"})
     _prets(monkeypatch, GRATUIT, ["openrouter"])
     nom = _document(isolated_stores, inbox, "reunion.md", "confidential")
-    chemin = dict(_routes_compte_rendu(nom))[route]
-    reponse = client.post(chemin, params={"view_scope": inbox.id}, json={"llm_provider": "openrouter"})
+    reponse = _deposer_compte_rendu(client, nom, inbox.id, "openrouter")
     assert reponse.status_code == 200, reponse.text
+    assert _attendre(client, reponse.json()["job_id"])["status"] == "done"
+    assert vus == ["openrouter"]
 
 
-@pytest.mark.parametrize("route", ["synchrone", "traitement"])
 def test_le_compte_rendu_ultra_non_autorise_garde_la_phrase_du_nuage(
-        route, client, isolated_stores, inbox, monkeypatch) -> None:
+        client, isolated_stores, inbox, monkeypatch) -> None:
     _prets(monkeypatch, GRATUIT, ["openrouter"])
     nom = _document(isolated_stores, inbox, "reunion.md", "ultra_confidential")
-    reponse = client.post(dict(_routes_compte_rendu(nom))[route], params={"view_scope": inbox.id},
-                          json={"llm_provider": "openrouter"})
+    reponse = _deposer_compte_rendu(client, nom, inbox.id, "openrouter")
     assert reponse.status_code == 403 and reponse.json() == {"detail": sensitivity.REFUS_CLOUD, "code": "cloud.refused"}
+    assert client.get("/api/jobs").json()["traitements"] == []
 
 
-@pytest.mark.parametrize("route", ["synchrone", "traitement"])
 def test_le_compte_rendu_ultra_autorise_est_refuse_quand_meme_par_la_regle_des_gratuits(
-        route, client, isolated_stores, inbox, monkeypatch) -> None:
+        client, isolated_stores, inbox, monkeypatch) -> None:
     _prets(monkeypatch, GRATUIT, ["openrouter"])
     monkeypatch.setattr(sensitivity, "autorise", lambda proprietaire: True)
     nom = _document(isolated_stores, inbox, "reunion.md", "ultra_confidential")
-    reponse = client.post(dict(_routes_compte_rendu(nom))[route], params={"view_scope": inbox.id},
-                          json={"llm_provider": "openrouter"})
+    reponse = _deposer_compte_rendu(client, nom, inbox.id, "openrouter")
     _est_le_refus_des_gratuits(reponse)
+    assert client.get("/api/jobs").json()["traitements"] == []
 
 
 @pytest.mark.parametrize("nom_fournisseur,modele,sensibilite", [
@@ -222,12 +216,15 @@ def test_le_compte_rendu_accepte_ce_que_la_regle_ne_vise_pas(
         nom_fournisseur, modele, sensibilite, client, isolated_stores, inbox, monkeypatch) -> None:
     from core import report
     vus: list = []
-    monkeypatch.setattr(report, "generate_report", lambda nom, **k: vus.append(k["provider"]) or {"ok": 1})
+    monkeypatch.setattr(report, "generate_report", lambda nom, **k: vus.append(k["provider"]) or {"name": "cr.md"})
     _prets(monkeypatch, modele)
     nom = _document(isolated_stores, inbox, "reunion.md", sensibilite)
-    reponse = client.post(f"/api/transcript/{nom}/report", params={"view_scope": inbox.id},
-                          json={"llm_provider": nom_fournisseur})
-    assert reponse.status_code == 200 and vus == [nom_fournisseur]
+    # Attendre l’appel effectif au fournisseur autorisé après le dépôt.
+    # L’acceptation HTTP du traitement précède maintenant l’appel au modèle.
+    reponse = _deposer_compte_rendu(client, nom, inbox.id, nom_fournisseur)
+    assert reponse.status_code == 200, reponse.text
+    assert _attendre(client, reponse.json()["job_id"])["status"] == "done"
+    assert vus == [nom_fournisseur]
 
 
 # ---------- Relance des faits ----------
@@ -394,8 +391,12 @@ def test_la_route_synchrone_arretee_en_cours_de_travail_rend_le_code_des_gratuit
     nom = _document(isolated_stores, inbox, "reunion.md", "standard")
     monkeypatch.setattr(sensitivity, "_resolveur_sensibilite", lambda document_id: "ultra_confidential")
     monkeypatch.setattr(sensitivity, "autorise", lambda proprietaire: True)       # le cloud est autorisé : c'est la règle des gratuits
-    reponse = client.post(f"/api/transcript/{nom}/report", params={"view_scope": inbox.id}, json={"llm_provider": "openrouter"})
-    _est_le_refus_des_gratuits(reponse)
+    # Vérifier le code du refus du modèle gratuit dans le traitement.
+    # Le moteur relit la sensibilité effective même si le document brut est standard au dépôt.
+    reponse = _deposer_compte_rendu(client, nom, inbox.id, "openrouter")
+    assert reponse.status_code == 200, reponse.text
+    etat = _attendre(client, reponse.json()["job_id"])
+    assert etat["status"] == "error" and etat["error_code"] == "step.error.freeModelRestricted"
     assert transport.requetes == []
 
 

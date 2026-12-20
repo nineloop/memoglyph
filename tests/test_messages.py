@@ -109,6 +109,21 @@ CONSTRUCTEURS = [
     (messages.prechauffage_llm, ()),
     (messages.tranches_resumees, ()),
     (messages.classification_genre, ()),
+    (messages.langue_detectee_parole, ("fr", 30)),
+    (messages.langue_du_compte, ("fr", 4)),
+    (messages.langue_non_confirmee, ("fr", 4)),
+    (messages.ecoute_enregistrement, (True,)),
+    (messages.ecoute_enregistrement, (False,)),
+    (messages.seconde_ecoute_langue, ()),
+    (messages.langue_reconnue_cohere, ("fr", True)),
+    (messages.langue_reconnue_cohere, ("fr", False)),
+    (messages.langue_compte_cohere, ("fr",)),
+    (messages.parole_insuffisante, (None,)),
+    (messages.parole_insuffisante, ("fr",)),
+    (messages.telechargement_cohere, (2570,)),
+    (messages.telechargement_detecteur_langue, (144,)),
+    (messages.transcription_repli_cohere, ()),
+    (messages.transcription_langue_hors_cohere, ()),
 ]
 
 
@@ -175,6 +190,21 @@ TEXTES_ATTENDUS = {
     "step.profiling.warmup": "Warming up / checking the LLM model…",
     "step.report.chunks": "Report: sections summarised.",
     "step.report.classify": "Report: classifying the document kind…",
+    "step.language.speech": "Language detected on 30 s of speech: « fr ».",
+    "step.language.account": "Not enough speech to detect the language (4 s): using the account's language « fr ».",
+    "step.language.unconfirmed": "Language guessed on only 4 s of speech: « fr » (not confirmed).",
+    "step.language.listeningParts": "Language: listening to three parts of the recording",
+    "step.language.listeningWhole": "Language: listening to the whole recording",
+    "step.language.listeningCloser": "Language: second, closer listen",
+    "step.language.recognisedParts": "fr, recognised from three parts",
+    "step.language.recognisedWhole": "fr, recognised from the whole recording",
+    "step.language.cohereAccount": "fr, your account language",
+    "step.language.insufficientSpeech": "Not enough speech",
+    "step.language.insufficientSpeechAccount": "Not enough speech: fr, your account language",
+    "step.model.cohereDownloading": "Downloading Cohere, once only (2570 MB)",
+    "step.model.languageDetectorDownloading": "Downloading the language detector, once only (144 MB)",
+    "step.transcription.cohereUnavailable": "Whisper, Cohere is not installed",
+    "step.transcription.cohereUnsupportedLanguage": "Whisper, Cohere does not know this language",
 }
 
 

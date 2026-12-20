@@ -1,0 +1,17 @@
+[
+  {"word": "Bonjour,", "start": 0.0, "end": 0.58},
+  {"word": "le", "start": 0.78, "end": 0.89},
+  {"word": "train", "start": 0.89, "end": 1.22},
+  {"word": "arrive", "start": 1.22, "end": 1.55},
+  {"word": "à", "start": 1.55, "end": 1.61},
+  {"word": "quelle", "start": 1.61, "end": 1.85},
+  {"word": "heure", "start": 1.85, "end": 2.12},
+  {"word": "À", "start": 3.37, "end": 3.47},
+  {"word": "8", "start": 3.48, "end": 3.71},
+  {"word": "heures.", "start": 3.71, "end": 3.98},
+  {"word": "Le", "start": 4.43, "end": 4.55},
+  {"word": "quai", "start": 4.55, "end": 4.81},
+  {"word": "reste", "start": 4.81, "end": 5.04},
+  {"word": "à", "start": 5.04, "end": 5.1},
+  {"word": "vérifier.", "start": 5.1, "end": 5.75}
+]

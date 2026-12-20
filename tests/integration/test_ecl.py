@@ -414,19 +414,14 @@ def test_une_reunion_partagee_seule_n_ouvre_que_ses_faits(corpus, modele) -> Non
 def test_un_compte_rendu_produit_ne_lance_plus_l_extraction(corpus, modele, monkeypatch) -> None:
     """Découplage ECL / CR : le CR ne lance plus l'extraction des faits ; elle se fait à
     la demande (onglet « Faits », route POST de la réunion) ou par `ecl-extraire`."""
-    from core import report
-    from core.experimental import app_report
+    from core import llm, report, semantic
+    from tests.compte_rendu.donnees import reponse_structuree
 
-    sortie = {"title": "Tarifs", "language": "fr", "units": [], "final": {},
-              "struct": {}, "rendered": {"sections": []},
-              "diag": {"provider": "mlx", "totals": {}, "stages": {
-                  "stage1_extract": {"failed_chunks": []}}}}
-    monkeypatch.setattr(app_report._pipeline, "run_stages", lambda *a, **k: sortie)
-    monkeypatch.setattr(app_report, "_assemble_app_report", lambda *a, **k: "---\ntype: report\n---\n\nCR\n")
     monkeypatch.setattr(report, "classify_genre", lambda *a, **k: "projet")
-    monkeypatch.setattr(app_report.semantic, "index_name", lambda name: 0)
+    monkeypatch.setattr(llm, "chat_json", lambda *a, **k: reponse_structuree(k["schema"]))
+    monkeypatch.setattr(semantic, "index_name", lambda name: 0)
 
-    resultat = app_report.make_local_report(corpus["noms"]["tarifs-a"], provider="mlx", seed=7)
+    resultat = report.generate_report(corpus["noms"]["tarifs-a"], provider="mlx")
     assert resultat["warnings"] is None
     assert modele.appels == [] and ecl.faits(None) == []
     assert corpus["noms"]["tarifs-a"] in ecl.a_extraire()[0]

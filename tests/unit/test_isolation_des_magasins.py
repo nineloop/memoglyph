@@ -31,7 +31,6 @@ pytestmark = pytest.mark.unit
 def _chemins_des_magasins() -> dict[str, Path]:
     from core import (config, dedup, library, semantic, sqlite_db, usage_store,
                       voice_registry, voiceprint, writer_md)
-    from core.experimental import pipeline as experimental
     from api import auth
 
     return {
@@ -41,7 +40,6 @@ def _chemins_des_magasins() -> dict[str, Path]:
         "writer_md.OUTPUT_DIR": writer_md.OUTPUT_DIR,
         "writer_md.unique_path (défaut)": writer_md.unique_path.__defaults__[0],
         "voiceprint.OUTPUT_DIR": voiceprint.OUTPUT_DIR,
-        "experimental.EXPERIMENTAL_DIR": experimental.EXPERIMENTAL_DIR,
         "sqlite_db.DB_PATH": sqlite_db.DB_PATH,
         "sqlite_db.ROOT (bases héritées)": sqlite_db.ROOT,
         "library.DB_PATH": library.DB_PATH,
@@ -60,7 +58,7 @@ def _chemins_des_magasins() -> dict[str, Path]:
 def test_chaque_magasin_pointe_vers_la_racine_isolee() -> None:
     chemins = _chemins_des_magasins()
     # Ancre : le relevé couvre bien les trois magasins et leurs annexes.
-    assert len(chemins) >= 19
+    assert len(chemins) >= 18
     hors_isolation = {nom: str(p) for nom, p in chemins.items()
                       if not Path(p).resolve().is_relative_to(RACINE_ISOLEE.resolve())}
     assert not hors_isolation, f"magasins non redirigés : {hors_isolation}"

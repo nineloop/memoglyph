@@ -19,7 +19,7 @@ pytestmark = pytest.mark.unit
 RACINE = Path(__file__).resolve().parents[2]
 FORME = re.compile(r"compte-rendu", re.IGNORECASE)
 
-# (fichier, texte exact) -> raison. Un identifiant ou un contrat de données ne se change pas dans un lot de textes.
+# (fichier, texte exact) -> raison. Les identifiants et contrats de données font partie de la compatibilité.
 PERMIS = {
     ("core/semantic.py", "compte-rendu"): "valeur de `origine` lue par l'interface : contrat de l'API",
     ("core/library.py", " — compte-rendu"): "ancien suffixe de titre, lu pour reconnaître les documents déjà écrits",
@@ -28,7 +28,7 @@ PERMIS = {
     ("core/rag.py", "compte-rendu"): "valeur de `origine` comparée (contrat de l'API)",
     ("core/rag.py", "compte-rendu généré"): "étiquette donnée au modèle dans l'invite de l'Assistant, pas un texte affiché (laissée telle quelle volontairement)",
 }
-# Instructions données au modèle (pas affichées) : les changer modifie ce que le modèle reçoit, donc ses réponses ; hors d'un lot de textes.
+# Instructions données au modèle (pas affichées) : leur orthographe fait partie de l’entrée du modèle.
 PERMIS_DEBUT = {
     ("core/report.py", "IMPÉRATIF — rédige TOUT le compte-rendu en FRANÇAIS"): "consigne de langue de l'invite du modèle",
 }

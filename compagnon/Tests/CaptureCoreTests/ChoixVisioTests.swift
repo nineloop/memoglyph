@@ -16,8 +16,8 @@ final class ChoixVisioTests: XCTestCase {
     private let sansAppel = """
     AccessibilitySettingsWidgetExtension (com.apple.AccessibilitySettingsWidgetExtension)
     Brave Browser Helper (com.brave.Browser.helper)
-    Claude Helper (com.anthropic.claudefordesktop.helper)
-    Codex (Service) (com.openai.codex.helper)
+    Clarity Notes Helper (com.example.claritynotes.helper)
+    Desk Relay (Service) (com.example.deskrelay.helper)
     ContinuityCaptureAgent (com.apple.cmio.ContinuityCaptureAgent)
     ControlCenter (com.apple.controlcenter)
     DictationIM (com.apple.inputmethod.ironwood)
@@ -52,8 +52,8 @@ final class ChoixVisioTests: XCTestCase {
     ● zoom.us (us.zoom.xos)
     AccessibilitySettingsWidgetExtension (com.apple.AccessibilitySettingsWidgetExtension)
     Brave Browser Helper (com.brave.Browser.helper)
-    Claude Helper (com.anthropic.claudefordesktop.helper)
-    Codex (Service) (com.openai.codex.helper)
+    Clarity Notes Helper (com.example.claritynotes.helper)
+    Desk Relay (Service) (com.example.deskrelay.helper)
     ContinuityCaptureAgent (com.apple.cmio.ContinuityCaptureAgent)
     ControlCenter (com.apple.controlcenter)
     DictationIM (com.apple.inputmethod.ironwood)
@@ -89,8 +89,8 @@ final class ChoixVisioTests: XCTestCase {
     ● Microsoft Teams ModuleHost (com.microsoft.teams2.modulehost)
     AccessibilitySettingsWidgetExtension (com.apple.AccessibilitySettingsWidgetExtension)
     Brave Browser Helper (com.brave.Browser.helper)
-    Claude Helper (com.anthropic.claudefordesktop.helper)
-    Codex (Service) (com.openai.codex.helper)
+    Clarity Notes Helper (com.example.claritynotes.helper)
+    Desk Relay (Service) (com.example.deskrelay.helper)
     ContinuityCaptureAgent (com.apple.cmio.ContinuityCaptureAgent)
     ControlCenter (com.apple.controlcenter)
     DictationIM (com.apple.inputmethod.ironwood)
@@ -128,8 +128,8 @@ final class ChoixVisioTests: XCTestCase {
     ● Google Chrome Helper (Aperitif) (com.google.Chrome.helper)
     AccessibilitySettingsWidgetExtension (com.apple.AccessibilitySettingsWidgetExtension)
     Brave Browser Helper (com.brave.Browser.helper)
-    Claude Helper (com.anthropic.claudefordesktop.helper)
-    Codex (Service) (com.openai.codex.helper)
+    Clarity Notes Helper (com.example.claritynotes.helper)
+    Desk Relay (Service) (com.example.deskrelay.helper)
     ContinuityCaptureAgent (com.apple.cmio.ContinuityCaptureAgent)
     ControlCenter (com.apple.controlcenter)
     DictationIM (com.apple.inputmethod.ironwood)
@@ -163,9 +163,9 @@ final class ChoixVisioTests: XCTestCase {
 
     // MARK: - Hypothèses
 
-    /// HYPOTHÈSE : applications ouvertes au premier relevé. Brave, Safari, WhatsApp et Codex
-    /// (`com.openai.codex`, parent de `com.openai.codex.helper`) ; Claude (parent de
-    /// `com.anthropic.claudefordesktop.helper`) et le Terminal, ouverts eux aussi puisque
+    /// HYPOTHÈSE : applications ouvertes au premier relevé. Brave, Safari, WhatsApp et Desk Relay
+    /// (`com.example.deskrelay`, parent de `com.example.deskrelay.helper`) ; Clarity Notes (parent de
+    /// `com.example.claritynotes.helper`) et le Terminal, ouverts eux aussi puisque
     /// leurs processus audio figurent au relevé ; le Finder, sans processus audio. Le
     /// compagnon, `LSUIElement`, n'est pas `.regular`.
     private let ouvertesBase: [(String, String)] = [
@@ -173,8 +173,8 @@ final class ChoixVisioTests: XCTestCase {
         ("com.brave.Browser", "Brave Browser"),
         ("com.apple.Safari", "Safari"),
         ("net.whatsapp.WhatsApp", "WhatsApp"),
-        ("com.openai.codex", "Codex"),
-        ("com.anthropic.claudefordesktop", "Claude"),
+        ("com.example.deskrelay", "Desk Relay"),
+        ("com.example.claritynotes", "Clarity Notes"),
         ("com.apple.Terminal", "Terminal"),
     ]
     /// HYPOTHÈSE : Zoom reste ouvert après son appel (il figure encore aux relevés 3 et 4).
@@ -210,9 +210,9 @@ final class ChoixVisioTests: XCTestCase {
         let menu = ChoixVisio.menu(releve(sansAppel, micro: ["corespeechd"]), applications: ouvertesBase)
         XCTAssertEqual(menu.appels, [])
         XCTAssertEqual(noms(menu.applications),
-                       ["Brave Browser", "Claude", "Codex", "Safari (son des pages web)", "Terminal", "WhatsApp"])
+                       ["Brave Browser", "Clarity Notes", "Desk Relay", "Safari (son des pages web)", "Terminal", "WhatsApp"])
         XCTAssertEqual(ligne("Brave Browser", menu.applications)?.cible, "com.brave.Browser")
-        XCTAssertEqual(ligne("Codex", menu.applications)?.cible, "com.openai.codex")
+        XCTAssertEqual(ligne("Desk Relay", menu.applications)?.cible, "com.example.deskrelay")
         XCTAssertEqual(ligne("WhatsApp", menu.applications)?.cible, "net.whatsapp.WhatsApp")
         XCTAssertEqual(ligne("Safari (son des pages web)", menu.applications)?.cible, "com.apple.WebKit.GPU")
         XCTAssertFalse(menu.applications.contains { $0.joue })
@@ -224,7 +224,7 @@ final class ChoixVisioTests: XCTestCase {
         XCTAssertEqual(ligne("audiomxd", menu.autres)?.cible, "com.apple.audiomxd")
         XCTAssertEqual(ligne("PerfPowerServices", menu.autres)?.cible, "PerfPowerServices")
         // Un auxiliaire rattaché à une application ouverte ne reparaît pas dans les autres.
-        for auxiliaire in ["Brave Browser Helper", "ServiceExtension", "Codex (Service)", "com.apple.WebKit.GPU", "Safari"] {
+        for auxiliaire in ["Brave Browser Helper", "ServiceExtension", "Desk Relay (Service)", "com.apple.WebKit.GPU", "Safari"] {
             XCTAssertNil(ligne(auxiliaire, menu.autres), auxiliaire)
         }
         // Le compagnon ne se propose pas lui-même.
@@ -265,7 +265,7 @@ final class ChoixVisioTests: XCTestCase {
         XCTAssertEqual(menu.appels,
                        [LigneVisio(nom: "Google Chrome", cible: "com.google.Chrome", joue: true, enAppel: true)])
         XCTAssertEqual(noms(menu.applications),
-                       ["Brave Browser", "Claude", "Codex", "Safari (son des pages web)", "Terminal", "WhatsApp", "zoom.us"])
+                       ["Brave Browser", "Clarity Notes", "Desk Relay", "Safari (son des pages web)", "Terminal", "WhatsApp", "zoom.us"])
     }
 
     // MARK: - Cas
@@ -278,7 +278,7 @@ final class ChoixVisioTests: XCTestCase {
         XCTAssertEqual(menu.applications.first,
                        LigneVisio(nom: "Brave Browser", cible: "com.brave.Browser", joue: true, enAppel: false))
         XCTAssertEqual(menu.applications.first?.libelle, "● Brave Browser")
-        XCTAssertEqual(menu.applications.dropFirst().first?.libelle, "Claude")
+        XCTAssertEqual(menu.applications.dropFirst().first?.libelle, "Clarity Notes")
     }
 
     /// Le son d'une application et le micro d'une autre ne font pas un appel.
@@ -346,7 +346,6 @@ final class ChoixVisioTests: XCTestCase {
         let soi = processus.first { $0.nom == "memoglyph-compagnon" }!
         XCTAssertEqual(ChoixVisio.exclusDuTout(processus, pid: soi.pid), [soi])
         XCTAssertEqual(ChoixVisio.exclusDuTout(processus, pid: 1), [soi])
-        XCTAssertEqual(ChoixVisio.toutLeSon, "Tout le son du Mac")
         XCTAssertEqual(ChoixVisio.aucunAppel, "Aucun appel détecté : lancez l'appel, puis rouvrez ce menu")
     }
 }

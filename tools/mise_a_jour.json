@@ -1,0 +1,5 @@
+{
+  "format": 1,
+  "_lisez_moi": "Étapes propres à une version, que ./update.sh annonce en passant cette version. Clé : l'étiquette (vX.Y.Z) ; valeur : une liste de phrases en français. Le tableau est lu dans la version CIBLE. Les clés nouvelles de .env sont tirées de .env.example, pas d'ici. Ne rien inventer : une version sans étape n'a pas d'entrée.",
+  "versions": {}
+}

@@ -118,7 +118,7 @@ def test_le_pipeline_decharge_le_STT_meme_sans_profilage(monkeypatch, tmp_path) 
     source.write_bytes(b"RIFF")
     sortie = tmp_path / "out"
     sortie.mkdir()
-    pipeline.run(source, engine_name="whisper", profile_on=False, report_on=False,
+    pipeline.run(source, engine_name="whisper", profile_on=False,
                  output_dir=sortie, timestamps=True)
 
     assert appels == ["unload"], (

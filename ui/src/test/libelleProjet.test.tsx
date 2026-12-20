@@ -64,15 +64,16 @@ vi.mock('../api', async (importOriginal) => {
 })
 
 describe('« Non classé » dans les autres écrans, en anglais', () => {
-  it('la galerie de « All my projects » nomme la réception en anglais', async () => {
+  it('le menu « All my projects » nomme la réception en anglais', async () => {
     vi.mocked(getLanguages).mockResolvedValue(['fr'])
     vi.mocked(getMeetings).mockResolvedValue([] as Meeting[])
     render(<LangProvider initiale="en"><AudioProvider>
       <LibraryPanel reloadKey={0} viewScope="all" projects={PROJETS} onSelectProject={() => {}} />
     </AudioProvider></LangProvider>)
-    const galerie = await screen.findByRole('region', { name: /projects|projets/i })
-    expect(within(galerie).getByText('Unclassified')).toBeInTheDocument()
-    expect(within(galerie).queryByText('Non classé')).not.toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('button', { name: 'All my projects' }))
+    const menu = screen.getByRole('dialog', { name: 'Projects' })
+    expect(within(menu).getByText('Unclassified')).toBeInTheDocument()
+    expect(within(menu).queryByText('Non classé')).not.toBeInTheDocument()
   })
 
   it('la recherche globale étiquette une réunion de la réception « Unclassified »', async () => {
@@ -111,14 +112,13 @@ describe('le pluriel anglais de zéro (« 0 meetings »)', () => {
     expect(pluralKey('library.count', 0)).toBe('library.count.one')        // défaut : français
   })
 
-  it('la galerie dit « 0 meetings » en anglais', async () => {
+  it('la liste dit « 0 meetings » en anglais', async () => {
     vi.mocked(getLanguages).mockResolvedValue(['fr'])
     vi.mocked(getMeetings).mockResolvedValue([] as Meeting[])
     render(<LangProvider initiale="en"><AudioProvider>
       <LibraryPanel reloadKey={0} viewScope="all" projects={PROJETS.map((p) => ({ ...p, count: 0 }))} onSelectProject={() => {}} />
     </AudioProvider></LangProvider>)
-    const galerie = await screen.findByRole('region', { name: /projects|projets/i })
-    expect(within(galerie).getAllByText('0 meetings').length).toBeGreaterThan(0)
-    expect(within(galerie).queryByText('0 meeting')).not.toBeInTheDocument()
+    expect(await screen.findByText('0 meetings')).toBeInTheDocument()
+    expect(screen.queryByText('0 meeting')).not.toBeInTheDocument()
   })
 })

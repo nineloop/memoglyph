@@ -143,6 +143,7 @@ import subprocess
 import sys
 import threading
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
@@ -176,6 +177,32 @@ _JOURNAL = "[llm-mlx]"
 # Modifiables par les tests (`monkeypatch.setattr(llm_mlx, …)`).
 _SONDE_HTTP_DELAI = 2.0
 _SONDE_HTTP_TENTATIVES = 3
+
+
+def _dossier_tokenizer(modele: str) -> Path | None:
+    dossier = Path(modele)
+    if dossier.is_dir():
+        return dossier.resolve()
+
+    from huggingface_hub import try_to_load_from_cache
+
+    fichier = try_to_load_from_cache(modele, "tokenizer_config.json")
+    # Le parent dans snapshots/ contient aussi les autres fichiers du tokenizer.
+    return Path(fichier).parent if isinstance(fichier, str) else None
+
+
+@lru_cache(maxsize=2)
+def _tokenizer_local(dossier: Path):
+    from transformers import AutoTokenizer
+
+    return AutoTokenizer.from_pretrained(str(dossier), local_files_only=True, trust_remote_code=False)
+
+
+def _directive_json(systeme: str, schema: Optional[dict]) -> str:
+    directive = systeme + "\n\nCRUCIAL : réponds EXCLUSIVEMENT en JSON valide."
+    if schema is not None:
+        directive += "\n\nSchéma JSON à respecter STRICTEMENT :\n" + json.dumps(schema, ensure_ascii=False)
+    return directive
 
 
 class MlxLLMError(LLMError):
@@ -489,6 +516,36 @@ class MlxEngine:
             "--prompt-cache-size", str(config.MLX_PROMPT_CACHE_SIZE),
         ]
 
+    def _modele_complet_en_cache(self) -> bool:
+        """Le modèle servi est-il déjà COMPLET dans le cache de Hugging Face (configuration et poids) ? Lu sans réseau."""
+        if Path(self.model).exists():
+            return False  # un chemin local se charge sans le Hub, rien à décider
+        try:
+            from huggingface_hub import try_to_load_from_cache
+        except ImportError:
+            return False
+        try:
+            def en_cache(nom: str) -> bool:
+                return isinstance(try_to_load_from_cache(self.model, nom), str)
+            return en_cache("config.json") and (
+                en_cache("model.safetensors") or en_cache("model.safetensors.index.json"))
+        except Exception:  # noqa: BLE001 — cache illisible : le serveur décidera, comme avant
+            return False
+
+    def environnement_serveur(self) -> Optional[dict[str, str]]:
+        """L'environnement du sous-processus `mlx_lm.server`. Modèle complet en cache : `HF_HUB_OFFLINE=1`.
+
+        `mlx_lm` charge l'identifiant du dépôt par `snapshot_download`, qui interrogeait le Hub à CHAQUE
+        démarrage du serveur, modèle en cache compris. Hors ligne, il le lit dans le cache. Absent du cache
+        (premier usage) : l'environnement hérité (None), et le téléchargement a lieu comme avant. L'identifiant
+        reste celui que le client demande : rien ne change pour l'écho du champ `model`.
+        """
+        if not self._modele_complet_en_cache():
+            return None
+        env = dict(os.environ)
+        env["HF_HUB_OFFLINE"] = "1"
+        return env
+
     def _port_ouvert(self) -> bool:
         """Quelqu'un écoute-t-il ? Une connexion TCP, PAS une requête `/health`.
 
@@ -578,6 +635,7 @@ class MlxEngine:
         try:
             processus = subprocess.Popen(  # noqa: S603 — argv construit ici, sans shell
                 self.commande_serveur(),
+                env=self.environnement_serveur(),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -1093,15 +1151,11 @@ class MlxEngine:
             # modèle introuvable (404 du serveur mlx_lm), requête refusée. Ni un
             # zombie ni un succès — donc ni tuer, ni se taire.
             #
-            # La CAUSE est dans le corps, et le serveur ne l'écrit dans aucun
-            # journal : sans ce relevé elle est perdue des deux côtés. Elle va
-            # au JOURNAL et non dans le message d'exception — le corps n'est pas
-            # composé par nous, et la frontière de `core/llm.py` existe
-            # précisément pour ne jamais republier un texte d'origine inconnue.
-            _journaliser(f"réponse {exc.status_code} du serveur : {str(exc)[:400]}")
+            # Le corps peut répéter la transcription ou les en-têtes de la requête.
+            _journaliser(f"réponse HTTP {exc.status_code} du serveur")
             raise MlxLLMError(
                 f"Le serveur mlx_lm a répondu {exc.status_code} sur le port "
-                f"{self.port}. Cause détaillée dans le journal {_JOURNAL}."
+                f"{self.port}."
             ) from exc
         except openai.APIError as exc:
             # Filet APRÈS les trois cas nommés, pour tout ce que le SDK peut
@@ -1245,7 +1299,7 @@ class MlxEngine:
         erreur.boucle = boucle
         _journaliser(
             f"sortie tronquée : {len(tronque)} caractères, "
-            + (f"BOUCLE période={boucle[0]} ×{boucle[1]} motif={boucle[2][:60]!r}"
+            + (f"BOUCLE période={boucle[0]} ×{boucle[1]}"
                if boucle else "aucune boucle terminale détectée")
         )
         raise erreur
@@ -1350,6 +1404,25 @@ class MlxEngine:
         self._refuser_une_reponse_tronquee(corps)
         return self._contenu(corps).strip()
 
+    def compter_invite_json(self, systeme: str, utilisateur: str, schema: dict) -> int | None:
+        """Compte l’invite enveloppée comme par le serveur, avec le cache local."""
+        try:
+            dossier = _dossier_tokenizer(self.model)
+            if dossier is None:
+                return None
+            tokenizer = _tokenizer_local(dossier)
+            jetons = tokenizer.apply_chat_template(
+                [
+                    {"role": "system", "content": _directive_json(systeme, schema)},
+                    {"role": "user", "content": utilisateur},
+                ],
+                tokenize=True, return_dict=False, add_generation_prompt=True,
+                **(self._gabarit or {}),
+            )
+            return len(jetons)
+        except Exception:  # noqa: BLE001 — un cache ou un gabarit indisponible laisse l’estimation prendre le relais
+            return None
+
     def chat_json(
         self,
         system: str,
@@ -1389,12 +1462,7 @@ class MlxEngine:
         (« JSON invalide » là où il faut lire « max_tokens trop bas »).
         """
         self._refuser_un_autre_modele(model)
-        directive = system + "\n\nCRUCIAL : réponds EXCLUSIVEMENT en JSON valide."
-        if schema is not None:
-            directive += (
-                "\n\nSchéma JSON à respecter STRICTEMENT :\n"
-                + json.dumps(schema, ensure_ascii=False)
-            )
+        directive = _directive_json(system, schema)
 
         self._assurer_serveur()
         dernier = ""

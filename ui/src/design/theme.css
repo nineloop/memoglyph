@@ -1,64 +1,50 @@
-/* ============================================================================
-   SOMBRE EXPLICITE — miroir du bloc sombre de `index.css`.
-
-   `index.css` porte le sombre dans une requête média (`prefers-color-scheme`),
-   qui ne sait pas répondre à un choix MANUEL « sombre » quand l'OS est clair.
-   Ce bloc apporte ce seul cas : `data-theme='dark'` posé par le ThemeProvider.
-
-   Les VALEURS sont identiques à celles de `index.css` — c'est un miroir assumé,
-   pas une seconde charte. Toute évolution de la palette sombre doit toucher les
-   deux endroits ; la passe de simplification finale unifiera la source.
-   ============================================================================ */
+/* Style B sombre explicite. Mêmes valeurs que le bloc système dans index.css. */
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --bg: var(--encre-fond);
-  --panel: #12242b;
-  --panel-2: #12242b;
-  --panel-3: #16303a;
-  --border: #1e3b44;
-  --border-strong: #5f8488; /* ≥3:1 (WCAG 1.4.11) jusque sur le --panel-3 sombre #16303a */
-  --code-bg: #0f2027;
-  --encre: #e9f2f2;
-  --gris-texte: #cbdedf;
+  --bg: #181a19;
+  --panel: #181a19;
+  --panel-2: #2a2d2b;
+  --panel-3: #2a2d2b;
+  --border: #2f3331;
+  --filet-fort: #4b504e;
+  --border-strong: #73817e;
+  --code-bg: #131514;
+  --encre: #f2ede4;
+  --gris-texte: #d8d2c7;
   /* Alias hérité du texte courant (`.markdown-view`, badges) : redéfini en
      sombre, sinon il garde l'encre du mode clair. */
   --ink-800: var(--gris-texte);
-  --gris-legende: #92b4b6;
-  --gris-45: #6f9296;
-  --gris-filet: #274a52;
-  --accent: #34c9d1;
-  --accent-hover: #55d6dd;
-  --accent-bg: #0f333a;
-  --accent-border: #245e66;
+  --gris-legende: #a39d91;
+  --gris-45: #8b8b82;
+  --gris-filet: #2f3331;
+  --accent: #6ccbd0;
+  --accent-hover: #7fd0d4;
+  --accent-bg: #173a3c;
+  --petrole-clair: #173a3c;
+  --accent-border: #466b70;
   --accent-text: var(--encre-fond);
-  --breast: #f2895a;
-  --breast-bg: #37271f;
-  --focus-color: #9cbfab;
-  --focus: 0 0 0 3px rgb(156 191 171 / 30%);
-  --ok: #8fc4a5;
-  --ok-bg: #1e3a2f;
-  --warn: var(--bledore);
-  --warn-bg: #35301c;
-  --err: #d49679;
+  --breast-bg: #3a2619;
+  --poitrail-texte: #f0a679;
+  --focus-color: #7fd0d4;
+  --focus: 0 0 0 3px var(--focus-color);
+  --ok: #7fd3a5;
+  --ok-bg: #20392c;
+  --warn: #e8bd6a;
+  --warn-bg: #352a18;
+  --err: #f29a83;
   --err-bg: #3a2620;
-  --off: var(--gris-legende);
-  --violet: #b094d6;
+  --off: #b0b8ba;
+  --violet: #a98bd8;
   --violet-clair: #2e2540;
   --llm: var(--violet);
   --llm-bg: var(--violet-clair);
   --llm-hover: #c3aae0;
-  --input-bg: rgb(29 48 55 / 86%);
-  --skeleton: #253c44;
-  --badge-content-bg: #253c44;
-  --backdrop: rgb(4 9 11 / 68%);
-  --bar-bg: rgb(22 38 43 / 88%);
-  --panel-glass: rgb(29 48 55 / 94%);
-  --dock-bg: #48707a;
-  --dock-fg: #eaf6f6;
-  --dock-muted: #e4f1f2;
-  --dock-survol: rgb(255 255 255 / 12%);
-  --dock-bordure: rgb(255 255 255 / 16%);
-  --accent-glow: rgb(20 184 192 / 30%);
+  --input-bg: var(--panel);
+  --skeleton: #2a2d2b;
+  --badge-content-bg: #2a2d2b;
+  --backdrop: rgb(0 0 0 / 55%);
+  --bar-bg: var(--panel);
+  --panel-glass: #202322;
   --llm-glow: rgb(176 148 214 / 22%);
   --shadow-tint: rgb(0 0 0 / 34%);
   --halo: rgb(20 184 192 / 16%);

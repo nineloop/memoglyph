@@ -19,6 +19,11 @@ const COMPTEURS = [
 
 const francais: Traduire = (cle, params) => translate('fr', cle, params)
 
+export function raisonDiarisation(meta?: Record<string, unknown>): string {
+  const cause = meta?.diarization_error
+  return typeof cause === 'string' ? cause.trim() : ''
+}
+
 /** Lit les réserves d'un document depuis son front-matter déjà chargé. Sans `t`, en français. */
 export function reservesDe(objet: string, meta: Record<string, unknown>, t: Traduire = francais): Reserve[] {
   const out: Reserve[] = []
@@ -28,9 +33,9 @@ export function reservesDe(objet: string, meta: Record<string, unknown>, t: Trad
     out.push({ objet, texte: t(pluralKey(`reserve.${cle}`, v.length), { n: v.length }), detail: v.map(String) })
   }
   // Une diarisation manquée laisse les locuteurs inconnus : la réserve en donne la cause.
-  const diarisation = meta.diarization_error
-  if (typeof diarisation === 'string' && diarisation.trim()) {
-    out.push({ objet, texte: t('reserve.diarization_error'), detail: [diarisation.trim()] })
+  const diarisation = raisonDiarisation(meta)
+  if (diarisation) {
+    out.push({ objet, texte: t('reserve.diarization_error'), detail: [diarisation] })
   }
   return out
 }

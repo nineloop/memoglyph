@@ -11,7 +11,7 @@ function monter(admin = false, deconnexion = vi.fn(async () => {})) {
   render(
     <LangProvider><ThemeProvider>
       <SessionContext.Provider value={{ utilisateur: { identifiant: 'alice', admin }, deconnexion }}>
-        <MenuReglages />
+        <MenuReglages vue="library" surNaviguer={vi.fn()} lectureSeule={false} corbeille={0} etatServices={null} />
       </SessionContext.Provider>
     </ThemeProvider></LangProvider>)
   return { deconnexion }

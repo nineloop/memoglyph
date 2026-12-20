@@ -87,6 +87,19 @@ def dimension(model: str = EMBED_LOCAL_MODEL) -> int:
     return profil(model)["dim"]
 
 
+def _depuis_le_cache_d_abord(classe, model: str):
+    """Charge depuis le cache local seul ; ne joint Hugging Face que si le modèle n'y est pas encore.
+
+    Sans `local_files_only`, `from_pretrained` interroge le Hub à CHAQUE chargement, modèle en cache
+    compris : un appel réseau à chaque démarrage, alors que seul le premier usage télécharge. Un
+    modèle absent du cache lève `OSError` : c'est alors le premier usage, et le téléchargement a lieu.
+    """
+    try:
+        return classe.from_pretrained(model, local_files_only=True)
+    except OSError:
+        return classe.from_pretrained(model)
+
+
 def _moteur(model: str):
     """(tokenizer, modèle) — chargé une seule fois par nom."""
     with _VERROU:
@@ -98,8 +111,8 @@ def _moteur(model: str):
         except ImportError as exc:  # pragma: no cover — dépendance déjà requise
             raise EmbedIndisponible(f"transformers indisponible : {exc}") from exc
         try:
-            tok = AutoTokenizer.from_pretrained(model)
-            mod = AutoModel.from_pretrained(model)
+            tok = _depuis_le_cache_d_abord(AutoTokenizer, model)
+            mod = _depuis_le_cache_d_abord(AutoModel, model)
             mod.eval()
         except Exception as exc:  # noqa: BLE001 — réseau, disque, poids absents
             raise EmbedIndisponible(

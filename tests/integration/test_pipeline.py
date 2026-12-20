@@ -7,7 +7,8 @@ import pytest
 
 from core import llm
 
-from core import diarization, docid, pipeline, profiling, stt, voiceprint
+from core import diarization, docid, library, pipeline, profiling, provenance, report, stt, voiceprint
+from core.points_reprise import FichierProduit, PointsReprise
 from core.stt_base import Segment, Transcript
 
 
@@ -128,6 +129,76 @@ def test_pipeline_runs_basic_transcription_and_scales_progress(monkeypatch, tmp_
     assert events[-1][0] == 1.0
 
 
+def test_pipeline_reprend_les_voix_sans_refaire_la_transcription(monkeypatch, tmp_path) -> None:
+    class Coupure(BaseException):
+        pass
+
+    transcript = Transcript(segments=[Segment(0, 2, "Bonjour")], full_text="Bonjour", language="fr")
+    source, wav, target, _engine, _projet = _base_setup(monkeypatch, tmp_path, transcript)
+    points = {}
+    journal = tmp_path / "traitement"
+    journal.mkdir()
+    reprise = PointsReprise(journal, lambda point: points.update({point.etape: point}), points)
+    monkeypatch.setattr(pipeline.media, "to_wav16k", lambda *a, **k: wav)
+    monkeypatch.setattr(pipeline.media, "archive_audio", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline.media, "archive_faithful", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline.media, "keep_original", lambda *a, **k: None)
+
+    def couper(*args, **kwargs):
+        raise Coupure
+
+    monkeypatch.setattr(diarization, "diarize", couper)
+    with pytest.raises(Coupure):
+        pipeline.run(source, output_dir=tmp_path, diarize_on=True, reprise=reprise)
+    assert set(points) == {"transcription"}
+    premier = target.read_text(encoding="utf-8")
+    assert "interrupted: true" in premier
+
+    def recommencer_interdit(*args, **kwargs):
+        pytest.fail("Le moteur de transcription a été rappelé à la relance")
+
+    monkeypatch.setattr(pipeline, "get_engine", recommencer_interdit)
+    monkeypatch.setattr(diarization, "diarize", lambda *_a, **_kw: diarization.DiarizeResult(
+        turns=[diarization.SpeakerTurn(0, 2, "A")], embeddings={},
+    ))
+    sortie, texte = pipeline.run(source, output_dir=tmp_path, diarize_on=True, reprise=reprise)
+    assert sortie == target and "Bonjour" in texte and "Speaker 1" in texte
+    assert "interrupted: true" not in texte
+    assert next(ligne for ligne in premier.splitlines() if ligne.startswith("id:")) in texte
+    assert set(points) == {"transcription", "locuteurs", "ecriture"}
+
+
+def test_pipeline_reprend_un_ancien_point_de_compte_rendu(monkeypatch, tmp_path) -> None:
+    transcript = Transcript(segments=[Segment(0, 2, "Bonjour")], full_text="Bonjour", language="fr")
+    source, wav, target, _engine, _projet = _base_setup(monkeypatch, tmp_path, transcript)
+    points = {}
+    journal = tmp_path / "traitement"
+    journal.mkdir()
+    reprise = PointsReprise(journal, lambda point: points.update({point.etape: point}), points)
+    monkeypatch.setattr(pipeline.media, "to_wav16k", lambda *a, **k: wav)
+    for nom in ("archive_audio", "archive_faithful", "keep_original"):
+        monkeypatch.setattr(pipeline.media, nom, lambda *a, **k: None)
+    pipeline.run(source, output_dir=tmp_path, reprise=reprise)
+    reprise.ecrire("compte_rendu", FichierProduit(nom="ancien-compte-rendu.md"))
+    avant = target.read_bytes()
+    ancien_point = (journal / "compte_rendu.json").read_bytes()
+
+    def calcul_interdit(*_args, **_kwargs):
+        pytest.fail("La reprise a recalculé la transcription ou le compte rendu.")
+
+    monkeypatch.setattr(pipeline, "get_engine", calcul_interdit)
+    monkeypatch.setattr(report, "generate_report", calcul_interdit)
+    relus = []
+    reprendre = PointsReprise(journal, lambda ref: relus.append(ref.etape), points)
+    sortie, texte = pipeline.run(source, output_dir=tmp_path, reprise=reprendre)
+
+    assert sortie == target
+    assert "Bonjour" in texte
+    assert target.read_bytes() == avant
+    assert (journal / "compte_rendu.json").read_bytes() == ancien_point
+    assert set(relus) == {"transcription", "ecriture"}
+
+
 def test_pipeline_records_additive_lineage(monkeypatch, tmp_path) -> None:
     transcript = Transcript(
         segments=[Segment(0, 1, "Bonjour")],
@@ -189,6 +260,52 @@ def test_pipeline_adds_diarization_and_aligned_embeddings(monkeypatch, tmp_path)
     # le label BRUT est bien réaligné sur le libellé lisible du .md
     assert saved["embeddings"] == {"Speaker 1": [0.1, 0.2]}
     assert saved["name"] == captured["meta"]["id"]
+
+
+def test_pipeline_conserve_la_fusion_et_ses_empreintes_lors_d_une_reprise(monkeypatch, tmp_path) -> None:
+    class Coupure(BaseException):
+        pass
+
+    transcript = Transcript(segments=[Segment(0, 2, "Voix A"), Segment(200, 206, "Petite phrase"),
+                                      Segment(220, 222, "Voix B")], language="fr")
+    source, wav, _, _, _ = _base_setup(monkeypatch, tmp_path, transcript)
+    monkeypatch.setattr(pipeline.media, "probe_duration", lambda _chemin: 500.0)
+    monkeypatch.setattr(pipeline.media, "to_wav16k", lambda *a, **kw: wav)
+    for nom in ("archive_audio", "archive_faithful", "keep_original"):
+        monkeypatch.setattr(pipeline.media, nom, lambda *a, **kw: None)
+    monkeypatch.setattr(diarization, "diarize", lambda *_a, **_kw: diarization.DiarizeResult(
+        turns=[diarization.SpeakerTurn(0, 200, "A"), diarization.SpeakerTurn(200, 206, "PETITE"),
+               diarization.SpeakerTurn(210, 500, "B")],
+        embeddings={"A": [1.0], "PETITE": [2.0], "B": [3.0]},
+    ))
+    empreintes = []
+    monkeypatch.setattr(voiceprint, "save_embeddings", lambda _nom, vecteurs, **_kw: empreintes.append(vecteurs))
+    points = {}
+    journal = tmp_path / "traitement"
+    journal.mkdir()
+
+    def publier(point):
+        points[point.etape] = point
+        if point.etape == "locuteurs":
+            raise Coupure
+
+    with pytest.raises(Coupure):
+        pipeline.run(source, output_dir=tmp_path, diarize_on=True, reprise=PointsReprise(journal, publier, points))
+
+    def ne_pas_recalculer(*args, **kwargs):
+        pytest.fail("Le point de reprise doit conserver la fusion sans recalcul.")
+
+    monkeypatch.setattr(diarization, "diarize", ne_pas_recalculer)
+    reprendre = PointsReprise(journal, lambda point: points.update({point.etape: point}), points)
+    _, texte = pipeline.run(source, output_dir=tmp_path, diarize_on=True, reprise=reprendre)
+    meta, corps = library._strict_frontmatter(texte)
+
+    assert "**Speaker 1** [00:03:20] Petite phrase" in corps
+    assert meta["n_speakers"] == 2
+    assert empreintes == [{"Speaker 1": [1.0], "Speaker 2": [3.0]}]
+    assert meta["pipeline"]["diarization"]["small_speakers_removed"] == ["PETITE"]
+    assert meta["pipeline"]["diarization"]["merge_version"] == provenance.DIARIZATION_MERGE_VERSION
+    assert provenance._source_pipeline(meta["pipeline"])["status"] == "fingerprinted"
 
 
 def test_pipeline_profiles_after_unloading_stt(monkeypatch, tmp_path) -> None:
@@ -290,25 +407,6 @@ def test_pipeline_writes_capture_provenance_only_when_given(monkeypatch, tmp_pat
     assert metas[-1]["capture"] is None
 
 
-def test_a_failed_report_leaves_a_durable_reserve_in_the_transcript(monkeypatch, tmp_path) -> None:
-    """Le message de progression disparaît avec la page : le front-matter reste."""
-    from core import report as report_mod
-
-    transcript = Transcript(segments=[Segment(0, 1, "Bonjour")], full_text="Bonjour", language="fr")
-    source, _, target, _, _ = _base_setup(monkeypatch, tmp_path, transcript)
-    monkeypatch.setattr(pipeline, "_annoncer_modele_local", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline.llm, "unload", lambda **k: None)
-
-    def echec(*a, **k):
-        raise RuntimeError("Le service LLM (mlx) n'est pas disponible.\n  détail")
-
-    monkeypatch.setattr(report_mod, "generate_report", echec)
-    pipeline.run(source, report_on=True)
-
-    assert "report_error: Le service LLM (mlx) n'est pas disponible. détail" in target.read_text(
-        encoding="utf-8")
-
-
 def test_without_report_no_reserve_is_written(monkeypatch, tmp_path) -> None:
     transcript = Transcript(segments=[Segment(0, 1, "Bonjour")], full_text="Bonjour", language="fr")
     source, _, target, _, _ = _base_setup(monkeypatch, tmp_path, transcript)
@@ -316,24 +414,3 @@ def test_without_report_no_reserve_is_written(monkeypatch, tmp_path) -> None:
     pipeline.run(source)
 
     assert "report_error" not in target.read_text(encoding="utf-8")
-
-
-def test_an_empty_extraction_is_named_in_the_transcript_reserve(monkeypatch, tmp_path) -> None:
-    from core import report as report_mod
-    from core.experimental.pipeline import ExtractionVide
-
-    transcript = Transcript(segments=[Segment(0, 1, "Bonjour")], full_text="Bonjour", language="fr")
-    source, _, target, _, _ = _base_setup(monkeypatch, tmp_path, transcript)
-    monkeypatch.setattr(pipeline, "_annoncer_modele_local", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline.llm, "unload", lambda **k: None)
-
-    def vide(*a, **k):
-        raise ExtractionVide(appels=2, refuses=0)
-
-    monkeypatch.setattr(report_mod, "generate_report", vide)
-    pipeline.run(source, report_on=True)
-
-    import yaml
-    meta = yaml.safe_load(target.read_text(encoding="utf-8").split("---")[1])
-    assert meta["report_error"] == ("Extraction vide : aucune unité retenue sur 2 appel(s) au modèle, "
-                                    "dont 0 refusé(s).")

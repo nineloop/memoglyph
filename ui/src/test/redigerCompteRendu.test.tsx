@@ -89,7 +89,7 @@ describe('l\'état vide du compte rendu', () => {
     monter(sansCompteRendu)
     await userEvent.click(screen.getByRole('tab', { name: /Compte rendu/ }))          // sans compte rendu, la réunion s'ouvre sur le transcript
 
-    expect(await screen.findByRole('radio', { name: /MLX/ })).toBeChecked()
+    expect(await screen.findByRole('radio', { name: /^(En local|Local)$/ })).toBeChecked()
     expect(screen.getByText('Aucun compte rendu')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Ouvrir le transcript' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Fermer' })).toHaveAttribute('aria-expanded', 'true')
@@ -99,7 +99,7 @@ describe('l\'état vide du compte rendu', () => {
     const onChanged = vi.fn()
     const vue = monter(sansCompteRendu, { onChanged })
     await userEvent.click(screen.getByRole('tab', { name: /Compte rendu/ }))
-    await screen.findByRole('radio', { name: /MLX/ })
+    await screen.findByRole('radio', { name: /^(En local|Local)$/ })
 
     await userEvent.click(screen.getByRole('button', { name: 'Rédiger ce compte rendu' }))
 
@@ -133,7 +133,7 @@ describe('l\'onglet Transcript', () => {
     await userEvent.click(within(panneau).getByRole('button', { name: 'Régénérer' }))
 
     expect(screen.getByRole('tab', { name: /Compte rendu/ })).toHaveAttribute('aria-selected', 'true')
-    expect(await screen.findByRole('radio', { name: /MLX/ })).toBeInTheDocument()
+    expect(await screen.findByRole('radio', { name: /^(En local|Local)$/ })).toBeInTheDocument()
     expect(lancerCompteRendu).not.toHaveBeenCalled()                       // ouvrir ne lance rien
   })
 
@@ -161,7 +161,7 @@ describe('l\'ouverture du panneau', () => {
   it('un CHANGEMENT de la demande l\'ouvre', async () => {
     const { rerender } = render(rendu(3), { wrapper: avecConfirmation })
     rerender(rendu(4))
-    expect(await screen.findByRole('radio', { name: /MLX/ })).toBeInTheDocument()
+    expect(await screen.findByRole('radio', { name: /^(En local|Local)$/ })).toBeInTheDocument()
   })
 })
 
@@ -182,7 +182,7 @@ describe('la sensibilité connue après l\'ouverture du panneau', () => {
 
     rerender(rendu(true))
 
-    await waitFor(() => expect(screen.getByRole('radio', { name: /MLX/ })).toBeChecked())
+    await waitFor(() => expect(screen.getByRole('radio', { name: /^(En local|Local)$/ })).toBeChecked())
     expect(screen.getByRole('radio', { name: /Groq/ })).toBeDisabled()
     expect(screen.getByRole('radio', { name: /Groq/ })).not.toBeChecked()
   })
@@ -206,7 +206,7 @@ describe('un fournisseur retenu mais pas configuré, dans « Régénérer »', (
     render(rendu(), { wrapper: avecConfirmation })
 
     expect(await screen.findByText('OpenAI, retenu pour votre compte, n’est pas configuré : le traitement se fera en Local.')).toBeInTheDocument()
-    expect(screen.getByRole('radio', { name: /MLX/ })).toBeChecked()
+    expect(screen.getByRole('radio', { name: /^(En local|Local)$/ })).toBeChecked()
   })
 
   it('pas de ligne quand le fournisseur retenu est prêt ou que rien n\'est retenu', async () => {
@@ -217,7 +217,7 @@ describe('un fournisseur retenu mais pas configuré, dans « Régénérer »', (
     unmount()
     vi.mocked(getReglagesTraitement).mockResolvedValue({ reglages: null })
     render(rendu(), { wrapper: avecConfirmation })
-    await screen.findByRole('radio', { name: /MLX/ })
+    await screen.findByRole('radio', { name: /^(En local|Local)$/ })
     expect(screen.queryByText(/retenu pour votre compte/)).not.toBeInTheDocument()
   })
 })

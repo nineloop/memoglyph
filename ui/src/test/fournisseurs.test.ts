@@ -27,7 +27,7 @@ const etats = {
 
 describe('les libellés', () => {
   it('chaque identifiant du registre a une clé de message qui existe en français et en anglais', () => {
-    expect(Object.keys(LIBELLES).sort()).toEqual(['anthropic', 'compatible', 'groq', 'mistral', 'mlx', 'openai', 'openrouter'])
+    expect(Object.keys(LIBELLES).sort()).toEqual(['anthropic', 'compatible', 'groq', 'mistral', 'mlx', 'openai', 'openrouter', 'ovh'])
     for (const cle of Object.values(LIBELLES)) {
       expect(CATALOGUES.fr[cle], cle).toBeTruthy()
       expect(CATALOGUES.en[cle], cle).toBeTruthy()

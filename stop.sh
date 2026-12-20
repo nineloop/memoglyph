@@ -3,7 +3,7 @@
 # Arrête la stack de dev Memoglyph : API, Vite, et le serveur du LLM local que
 # l'API a lancé.
 #   ./stop.sh            # refuse si un traitement est en cours
-#   ./stop.sh --forcer   # arrête quand même, le traitement est perdu
+#   ./stop.sh --forcer   # arrête quand même, les traitements de la file pourront être relancés
 #
 # Seuls les processus qui ÉCOUTENT sur nos ports sont visés (`-sTCP:LISTEN`).
 # `lsof -ti:PORT` seul rend aussi les CLIENTS connectés : un onglet ouvert sur
@@ -19,7 +19,7 @@ Usage : ./stop.sh [--forcer]
 
   sans option  refuse d'arrêter tant qu'un traitement est en cours
                (transcription, faits, voix, archives) et le nomme
-  --forcer     arrête quand même : le traitement en cours est perdu
+  --forcer     arrête quand même : un traitement de la file interrompu sera « À reprendre »
 EOF
 }
 
@@ -34,6 +34,19 @@ if [ "$#" -gt 1 ]; then
   echo "❌ Une seule option est acceptée."
   usage
   exit 2
+fi
+
+# Une prise SQLite publie son relevé sous ce même verrou. Le contrôle et le
+# signal d'arrêt forment ainsi une seule opération vis-à-vis du travailleur.
+if [ "${MEMOGLYPH_ARRET_ACQUIS:-}" != "$PWD" ]; then
+  export MEMOGLYPH_ARRET_ACQUIS="$PWD"
+  exec python3 -c '
+import fcntl, os, sys
+fd = os.open(".memoglyph-arret.lock", os.O_CREAT | os.O_RDWR, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+os.set_inheritable(fd, True)
+os.execv("/bin/bash", ["bash", *sys.argv[1:]])
+' "$PWD/stop.sh" "$@"
 fi
 
 UI_PORT="${MEMOGLYPH_UI_PORT:-8770}"
@@ -114,8 +127,7 @@ stop_mlx () {
   echo "🛑 Serveur du LLM local arrêté (port $port)."
 }
 
-# Les traitements ne vivent que dans la mémoire de l'API (`api/jobs.py`) : un
-# arrêt les perd. L'API les recopie dans ce relevé tant qu'ils tournent. Un
+# L'API réécrit le relevé depuis la file SQLite et les jobs de maintenance. Un
 # relevé dont le processus n'est plus l'API (mort, ou PID recyclé) est périmé :
 # il ne bloque jamais l'arrêt.
 # Sortie : 0 rien en cours, 3 traitement en cours.
@@ -126,7 +138,7 @@ verifier_traitements () {
   python3 - "$releve" "$api_pid" <<'PY'
 import json, os, subprocess, sys
 releve, api_pid = sys.argv[1], sys.argv[2]
-NATURES = {"transcription": "transcription", "faits": "extraction des faits",
+NATURES = {"transcription": "transcription", "compte-rendu": "compte rendu", "faits": "extraction des faits",
            "voix": "rattachement des voix", "archives": "archives fidèles"}
 def perime(raison):
     print(f"ℹ️  Relevé des traitements périmé ({raison}) : retiré.")
@@ -160,7 +172,7 @@ for t in traitements:
     nature = NATURES.get(t.get("nature"), t.get("nature") or "traitement")
     avance = f"{round(100 * float(t.get('progression') or 0))} %"
     print(f"   • {nature} : {avance}, depuis {t.get('depuis') or '?'}")
-print("   L'arrêter maintenant le perdrait : il faudrait le relancer.")
+print("   Un arrêt interrompt le calcul en cours.")
 print("   Attendez sa fin, ou arrêtez quand même :  ./stop.sh --forcer")
 sys.exit(3)
 PY
@@ -219,7 +231,18 @@ if [ "$FORCER" = 0 ]; then
     exit "$code"
   fi
 elif [ -f .memoglyph-traitements.json ]; then
-  echo "⚠️  --forcer : les traitements en cours sont perdus."
+  python3 -c '
+import json
+try:
+    with open(".memoglyph-traitements.json", encoding="utf-8") as f:
+        traitements = json.load(f)["traitements"]
+except (OSError, ValueError, KeyError):
+    traitements = []
+if any(t.get("durable") for t in traitements):
+    print("⚠️  --forcer : le traitement de la file apparaîtra dans « À reprendre ».")
+else:
+    print("⚠️  --forcer : les traitements en cours sont perdus.")
+'
 fi
 
 echo "🛑 [React] Arrêt de la stack Memoglyph — frontend React (Vite, port ${UI_PORT}) + backend FastAPI (port ${API_PORT})…"

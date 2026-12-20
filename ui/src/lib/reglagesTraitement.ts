@@ -1,5 +1,6 @@
-import { getConfig, getReglagesTraitement, type AppConfig, type ReglagesTraitement } from '../api'
-import { FOURNISSEUR_LOCAL_DE_REPLI, estPret, fournisseursConnus } from './fournisseurs'
+import { getServices, type AppConfig, type ReglagesTraitement } from '../api'
+import { estPret, fournisseursConnus } from './fournisseurs'
+import { fournisseurAssistant } from './servicesCompte'
 
 /**
  * Le fournisseur « Local » : celui du serveur par défaut s'il est local, sinon le premier fournisseur local, sinon le modèle
@@ -69,14 +70,12 @@ export function fournisseurRetenuIndisponible(
 }
 
 /**
- * Le fournisseur de l'Assistant : celui que le compte a retenu s'il est prêt, sinon le local. Une configuration ou des réglages
- * illisibles donnent le local : la question n'est jamais bloquée par cette lecture. Rien ne vient du navigateur.
+ * La préférence de l'Assistant est indépendante du fournisseur de rédaction historique.
  */
-export async function fournisseurDeLAssistant(): Promise<string> {
+export async function fournisseurDeLAssistant(): Promise<string | undefined> {
   try {
-    const [config, retenus] = await Promise.all([getConfig(), getReglagesTraitement()])
-    return reglagesApplicables(retenus.reglages, config)?.fournisseur ?? fournisseurLocal(config)
+    return fournisseurAssistant(await getServices())
   } catch {
-    return FOURNISSEUR_LOCAL_DE_REPLI
+    return undefined
   }
 }

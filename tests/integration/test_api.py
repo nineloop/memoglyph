@@ -3,15 +3,19 @@ from __future__ import annotations
 import json
 import threading
 import time
+from importlib import metadata
+from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
 from core import messages
 
-from api import main as api_main
+from api import auth, main as api_main
 from api.jobs import JobManager
-from core import docid, llm_base, projects, purge, resources, voiceprint
+from core import diarization, docid, llm_base, projects, purge, report, resources, voiceprint
+from core.stt_base import Segment, Transcript
 from tests.conftest import COMPTE_DE_TEST, compte_de_test
 
 
@@ -51,6 +55,15 @@ def _wait_job(client: TestClient, job_id: str) -> dict:
     raise AssertionError("le job n'a pas terminé")
 
 
+def test_l_audio_illisible_garde_l_echec_de_decodage(client):
+    reponse = client.post("/api/transcribe", files={"file": ("illisible.wav", b"ceci n'est pas un WAV")})
+    assert reponse.status_code == 200, reponse.text
+    etat = _wait_job(client, reponse.json()["job_id"])
+    assert etat["status"] == "error"
+    assert "Échec de l'extraction audio" in etat["error"]
+    assert etat["error_code"] != "audio.too_short"
+
+
 def test_health_config_and_unknown_job(client, isolated_stores) -> None:
     # Le « Non classé » du compte, tel que sa création par l'API le donne : une lecture
     # ne le crée pas (`api.portee`).
@@ -63,7 +76,7 @@ def test_health_config_and_unknown_job(client, isolated_stores) -> None:
     assert set(sante["composants"]) == {"index", "voix", "semantique"}
     assert sante["details"] == {}
     config = client.get("/api/config").json()
-    assert config["default_engine"] == "whisper"
+    assert config["default_engine"] == "cohere"
     assert docid.est_valide(config["default_project_id"])
     assert config["max_upload_mb"] == api_main.config.MAX_UPLOAD_MB
     assert isinstance(config["llm_available"], bool)
@@ -91,6 +104,24 @@ def test_projects_have_stable_manifest_identities(client, isolated_stores) -> No
         ("Non classé", "inbox"), ("Produit", "regular"),
     ]
     assert docid.est_valide(listed[0]["id"])
+
+
+def test_le_proprietaire_choisit_et_modifie_le_genre_du_projet(client, isolated_stores) -> None:
+    reponse = client.post("/api/projects", json={"name": "Produit", "genre": "steerco"})
+    assert reponse.status_code == 200, reponse.text
+    projet = reponse.json()
+    assert projet["genre"] == "steerco"
+    dossier = isolated_stores["output_dir"] / "Produit"
+    assert projects.load(dossier).genre == "steerco"
+
+    url = f"/api/projects/{projet['id']}"
+    assert client.patch(url, json={"genre": "inconnu"}).status_code == 422
+    assert projects.load(dossier).genre == "steerco"
+    assert client.patch(url, json={"genre": "interview"}).json() == {"id": projet["id"], "genre": "interview"}
+    assert projects.load(dossier).genre == "interview"
+
+    inbox = client.get("/api/config").json()["default_project_id"]
+    assert client.patch(f"/api/projects/{inbox}", json={"genre": "projet"}).status_code == 409
 
 
 def test_library_view_scope_is_safe_explicit_and_id_based(client, isolated_stores) -> None:
@@ -198,6 +229,149 @@ def test_transcribe_sanitizes_filename_streams_result_and_cleans_upload(
     assert '"type": "progress"' in body
     assert '"type": "done"' in body
     assert "id: 1" in body
+
+
+@pytest.mark.parametrize(("capture", "retenu", "autorise", "cle", "niveau", "client_data", "moteur"), [
+    (False, False, False, True, "standard", {}, "cohere"),
+    (False, True, False, True, "standard", {}, "mistral"),
+    (True, True, False, True, "standard", {}, "mistral"),
+    (True, True, False, True, "ultra_confidential", {}, "cohere"),
+    (True, True, True, True, "ultra_confidential", {}, "mistral"),
+    (True, True, True, False, "standard", {}, "cohere"),
+    (False, True, True, True, "standard", {"audio_sur_ce_mac": "true"}, "cohere"),
+    (False, True, True, True, "standard", {"engine": ""}, "cohere"),
+    (False, True, False, True, "ultra_confidential", {"engine": "mistral"}, None),
+], ids=["par-defaut", "depot-en-ligne", "capture-en-ligne", "ultra-refuse-repli", "ultra-autorise",
+        "cle-absente-repli", "apercu-local", "moteur-vide", "explicite-refuse"])
+def test_le_service_de_transcription_soit_implicite_soit_explicite(
+    client, monkeypatch, capture, retenu, autorise, cle, niveau, client_data, moteur,
+) -> None:
+    compte = compte_de_test()
+    monkeypatch.setattr(api_main.config, "MISTRAL_API_KEY", "cle-de-test" if cle else "")
+    if retenu:
+        assert client.patch("/api/compte/services", json={"transcription": "mistral"}).status_code == 200
+    auth.regler_cloud_ultra(compte, autorise)
+
+    def run(_path, **options):
+        sortie = options["output_dir"] / "transcription.md"
+        sortie.write_text("---\ntitle: transcription\n---\n\nTexte", encoding="utf-8")
+        return sortie, "texte"
+
+    pipeline = Mock(side_effect=run)
+    monkeypatch.setattr(api_main.pipeline, "run", pipeline)
+    monkeypatch.setattr(api_main.semantic, "index_name", lambda _name: 0)
+    monkeypatch.setattr(api_main.voiceprint, "index_name", lambda _name: {})
+    champs = {"sensitivity_level": niveau, **client_data}
+    origine = client
+    if capture:
+        _, secret = auth.creer_jeton(compte, "Compagnon de test")
+        origine = TestClient(api_main.app, headers={"Authorization": f"Bearer {secret}"})
+        origine.cookies.clear()
+        champs.update(capture_mode="visio", capture_application="Appel", capture_id=str(uuid4()))
+    reponse = origine.post("/api/transcribe", files={"file": ("depot.wav", b"audio")}, data=champs)
+
+    if moteur is None:
+        assert reponse.status_code == 403
+        pipeline.assert_not_called()
+    else:
+        assert reponse.status_code == 200, reponse.text
+        assert _wait_job(client, reponse.json()["job_id"])["status"] == "done"
+        pipeline.assert_called_once()
+        assert pipeline.call_args.kwargs["engine_name"] == moteur
+
+
+def test_une_destination_d_un_autre_compte_ne_peut_pas_envoyer(
+    client, monkeypatch, isolated_stores,
+) -> None:
+    autre = auth.creer_compte("autre-proprietaire", "phrase de passe de test")
+    auth.regler_cloud_ultra(autre, True)
+    projet = projects.create(isolated_stores["output_dir"] / "Autre", name="Autre", owner=autre.identifiant)
+    monkeypatch.setattr(api_main.config, "MISTRAL_API_KEY", "cle-de-test")
+    assert client.patch("/api/compte/services", json={"transcription": "mistral"}).status_code == 200
+    pipeline = Mock()
+    monkeypatch.setattr(api_main.pipeline, "run", pipeline)
+    donnees = {"destination_project_id": projet.id, "sensitivity_level": "ultra_confidential"}
+
+    assert client.get("/api/compte/services", params=donnees).status_code == 404
+    reponse = client.post("/api/transcribe", files={"file": ("depot.wav", b"audio")}, data=donnees)
+    assert reponse.status_code == 404
+    pipeline.assert_not_called()
+
+
+def test_assistant_recontrole_le_choix_avant_un_envoi_implicite(client, monkeypatch) -> None:
+    from core import llm, rag
+
+    appel = Mock(return_value={"answer": "Réponse", "sources": []})
+    monkeypatch.setattr(rag, "ask", appel)
+    monkeypatch.setattr(llm, "est_local", lambda fournisseur: fournisseur == "mlx")
+    monkeypatch.setattr(llm, "pret_declare", lambda fournisseur: fournisseur in {"mistral", "mlx"})
+    assert client.patch("/api/compte/services", json={"assistant": "mistral"}).status_code == 200
+    question = {"question": "Bonjour", "scope": {"mode": "all"}, "llm_provider": "mistral", "service_du_compte": True}
+    assert client.post("/api/ask", json=question).json()["assistant_effectif"] == "mistral"
+    assert appel.call_args.kwargs["provider"] == "mistral"
+    assert client.patch("/api/compte/services", json={"assistant": "local"}).status_code == 200
+    assert client.post("/api/ask", json=question).json()["assistant_effectif"] == "local"
+    assert appel.call_args.kwargs["provider"] == "mlx"
+
+
+@pytest.mark.parametrize(("capture", "voix_demandees"), [
+    (False, True), (True, True), (False, False),
+], ids=["depot", "compagnon", "sans-voix-explicite"])
+def test_transcription_seule_puis_compte_rendu_a_la_demande(
+    client, monkeypatch, tmp_path, capture, voix_demandees,
+) -> None:
+    wav = tmp_path / "normalise.wav"
+    wav.touch()
+    media = api_main.pipeline.media
+    monkeypatch.setattr(media, "to_wav16k", lambda *_args, **_kw: wav)
+    monkeypatch.setattr(media, "probe_duration", lambda path: 5.0 if path == wav else 180.0)
+    monkeypatch.setattr(media, "pcm_sha256", lambda _path: "a" * 64)
+    for operation in ("archive_audio", "archive_faithful", "keep_original"):
+        monkeypatch.setattr(media, operation, lambda *_args, **_kw: None)
+    engine = Mock(name="Whisper")
+    engine.name = "whisper"
+    engine.model_name = "whisper-test"
+    engine.garde_langue = False
+    texte = "On fixe le prix demain."
+    engine.transcribe.return_value = Transcript([Segment(1, 3, texte)], texte, "fr")
+    moteur = Mock(return_value=engine)
+    monkeypatch.setattr(api_main.pipeline, "get_engine", moteur)
+    appel_diarisation = Mock(side_effect=RuntimeError("Séparation indisponible"))
+    monkeypatch.setattr(diarization, "diarize", appel_diarisation)
+    chat = Mock(side_effect=AssertionError("aucun appel de profilage"))
+    monkeypatch.setattr(api_main.llm, "chat", chat)
+    rediger = Mock(return_value={"name": "compte-rendu.md"})
+    monkeypatch.setattr(report, "generate_report", rediger)
+    monkeypatch.setattr(api_main.semantic, "index_name", lambda _name: 0)
+    monkeypatch.setattr(api_main.voiceprint, "index_name", lambda _name: {})
+
+    provenance = {"capture_mode": "visio", "capture_application": "Appel", "capture_id": str(uuid4())} if capture else {}
+    if not voix_demandees:
+        provenance["diarize"] = "false"
+    reponse = client.post("/api/transcribe", files={"file": ("reunion.wav", b"audio")}, data=provenance)
+    assert reponse.status_code == 200, reponse.text
+    depot = _wait_job(client, reponse.json()["job_id"])
+    assert depot["status"] == "done", depot
+    moteur.assert_called_once_with("cohere", diarize=voix_demandees, language=None)
+    assert appel_diarisation.call_count == int(voix_demandees)
+    chat.assert_not_called()
+    rediger.assert_not_called()
+    nom = depot["result"]["name"]
+    transcript = api_main.library.get_transcript(nom)
+    assert transcript["meta"]["profiled"] is False
+    assert transcript["meta"]["diarization"] is False
+    assert transcript["meta"].get("diarization_error") == (
+        "RuntimeError: Séparation indisponible" if voix_demandees else None
+    )
+    assert texte in transcript["body"]
+
+    reponse = client.post(f"/api/transcript/{nom}/report/jobs", params={"view_scope": "all"})
+    assert reponse.status_code == 200, reponse.text
+    compte_rendu = _wait_job(client, reponse.json()["job_id"])
+    assert compte_rendu["status"] == "done", compte_rendu
+    assert compte_rendu["result"]["name"] == "compte-rendu.md"
+    rediger.assert_called_once()
+    assert rediger.call_args.args == (nom,)
 
 
 def test_job_events_resume_after_last_id_and_keep_the_connection_alive(
@@ -361,9 +535,7 @@ def test_sensitivity_patch_round_trips_et_refuse_l_inconnu(client, isolated_stor
         "/api/transcript/note.md", params=portee,
     ).json()["sensitivity_effective"] == "confidential"
 
-    # Valeur inconnue : refusée (422), le document garde sa sensibilité. La ramener au
-    # défaut rétrogradait un ultra-confidentiel sur une faute de frappe (T2) ;
-    # la lecture reste douce.
+    # Une sensibilité inconnue déclenche un refus (422) sans modifier le document.
     coerce = client.patch(
         "/api/transcript/note.md/sensitivity",
         params=portee, json={"sensitivity": "bogus"},
@@ -900,7 +1072,7 @@ def test_le_compte_rendu_reserve_la_ressource_lourde(
 ) -> None:
     """Le Map-Reduce d'un CR est un travail LOURD. Sans réservation il tournait
     en concurrence d'une transcription, les deux se disputant la RAM unifiée.
-    L'endpoint attrapait déjà `ResourcesBusy` — mais ne prenait jamais le verrou."""
+    Le travail de fond doit prendre le verrou avant d’appeler le moteur."""
     from core import resources
 
     # Le transcript est désormais RÉEL et dans la portée : le garde de portée
@@ -921,19 +1093,23 @@ def test_le_compte_rendu_reserve_la_ressource_lourde(
     appels: list[str] = []
     reel = resources.heavy
 
-    def trace(*, wait=0.0, label="traitement"):
+    def trace(*, wait=0.0, label="traitement", **options):
         appels.append(label)
-        return reel(wait=wait, label=label)
+        return reel(wait=wait, label=label, **options)
 
     monkeypatch.setattr(api_main.resources, "heavy", trace)
     monkeypatch.setattr(
         "core.report.generate_report", lambda name, **kw: {"name": f"{name}-cr.md"},
     )
 
-    client.post("/api/transcript/note.md/report", params={"view_scope": inbox.id})
+    # Attendre le traitement pour vérifier la réservation effective du créneau lourd.
+    # La route synchrone est retirée, mais la génération doit toujours passer par le verrou de calcul.
+    reponse = client.post("/api/transcript/note.md/report/jobs", params={"view_scope": inbox.id})
+    assert reponse.status_code == 200, reponse.text
+    assert _wait_job(client, reponse.json()["job_id"])["status"] == "done"
 
     assert "compte rendu" in appels, (
-        "l'endpoint /report doit réserver un créneau de calcul lourd"
+        "le traitement de rédaction doit réserver un créneau de calcul lourd"
     )
 
 
@@ -1171,11 +1347,12 @@ def test_MLX_seul_disponible_suffit_a_declarer_un_LLM(client, monkeypatch) -> No
     monkeypatch.setattr(llm.MOTEURS["compatible"], "pret_declare", lambda: False)
     monkeypatch.setattr(llm.MOTEURS["openrouter"], "pret_declare", lambda: False)
     monkeypatch.setattr(llm.MOTEURS["groq"], "pret_declare", lambda: False)
+    monkeypatch.setattr(llm.MOTEURS["inkling"], "pret_declare", lambda: False)
 
     config = client.get("/api/config").json()
 
     assert config["llm_ready"] == {"mistral": False, "mlx": True, "openai": False, "anthropic": False,
-                                   "compatible": False, "openrouter": False, "groq": False}
+                                   "compatible": False, "openrouter": False, "groq": False, "inkling": False}
     assert config["llm_available"] is True, (
         "une machine MLX-only s'annonce sans LLM — c'est la cible produit"
     )
@@ -1205,6 +1382,28 @@ def test_la_config_ne_demarre_aucun_moteur(client, monkeypatch) -> None:
     assert appels == [], f"/api/config a démarré un moteur : {appels}"
 
 
+@pytest.mark.parametrize(("installe", "jeton_configure"), [(False, True), (True, False), (True, True), (False, False)])
+def test_la_config_distingue_pyannote_et_la_presence_du_jeton(client, monkeypatch, installe, jeton_configure) -> None:
+    version_originale = metadata.version
+
+    def version_du_paquet(nom):
+        if nom != "pyannote.audio":
+            return version_originale(nom)
+        if not installe:
+            raise metadata.PackageNotFoundError(nom)
+        return "4.0.7"
+
+    monkeypatch.setattr(metadata, "version", version_du_paquet)
+    monkeypatch.setattr(api_main.config, "HF_TOKEN", "jeton-fictif-non-public" if jeton_configure else "")
+
+    reponse = client.get("/api/config")
+
+    assert reponse.status_code == 200
+    assert reponse.json()["diarization_available"] is (installe and jeton_configure)
+    assert reponse.json()["diarization_setup"] == {"installed": installe, "token_configured": jeton_configure}
+    assert "jeton-fictif-non-public" not in reponse.text
+
+
 def test_la_route_ask_refuse_un_fournisseur_inconnu(client) -> None:
     """La validation du fournisseur ne doit pas couvrir que `/api/transcribe`.
 
@@ -1226,7 +1425,9 @@ def test_la_route_report_ne_confond_pas_fournisseur_et_transcript_absent(client)
     # Fournisseur invalide ET transcript absent : le 400 doit l'emporter. La
     # validation du fournisseur est PURE, elle passe donc avant le garde de
     # portée — sans quoi le 404 trompeur reviendrait par la fenêtre.
-    r = client.post("/api/transcript/inexistant.md/report",
+    # Le dépôt du traitement doit encore renvoyer le 400 avant la recherche du document.
+    # /report/jobs reprend l’ordre des contrôles de la route synchrone supprimée.
+    r = client.post("/api/transcript/inexistant.md/report/jobs",
                     params={"view_scope": "all"},
                     json={"llm_provider": "gpt-maison"})
 
@@ -1306,12 +1507,12 @@ def test_transcribe_renseigne_le_suivi_et_rend_visible_l_attente_du_creneau(
     monkeypatch.setattr(api_main.pipeline, "run", run)
     monkeypatch.setattr(api_main.semantic, "index_name", lambda name: 0)
     monkeypatch.setattr(api_main.voiceprint, "index_name", lambda name: {})
-    # L'attente de fond d'un traitement lancé par l'API est de TROIS HEURES (le pipeline en CLI garde 900 s).
+    # L'API transmet son plafond d'attente jusqu'au créneau partagé.
     attentes: list[float] = []
     heavy_reel = resources.heavy
 
     def heavy_espion(**kw):
-        if kw.get("label") == "traitement":      # l'enveloppe de /api/transcribe, pas l'occupant du test
+        if kw.get("label") == "travail de transcription":
             attentes.append(kw.get("wait"))
         return heavy_reel(**kw)
 
@@ -1320,7 +1521,7 @@ def test_transcribe_renseigne_le_suivi_et_rend_visible_l_attente_du_creneau(
     pris, liberer = threading.Event(), threading.Event()
 
     def occupant() -> None:
-        with resources.heavy(label="occupant"):
+        with resources.heavy(label="compte rendu", job_id="titulaire-interne"):
             pris.set()
             liberer.wait(timeout=10)
 
@@ -1337,10 +1538,12 @@ def test_transcribe_renseigne_le_suivi_et_rend_visible_l_attente_du_creneau(
         while time.monotonic() < limite:
             liste = client.get("/api/jobs").json()
             entree = next(e for e in liste["traitements"] if e["id"] == job_id)
-            if entree["en_attente"]:
+            if entree["statut"] == "running" and entree["en_attente"]:
                 break
             time.sleep(0.01)
         assert entree["en_attente"] is True
+        assert entree["en_attente_de"] == "rapport"
+        assert "titulaire-interne" not in str(entree)
         assert entree["titre"] == "visio du 2 novembre"
         assert (entree["projet_id"], entree["projet_nom"]) == (inbox.id, inbox.name)
         assert (entree["etape"], entree["etapes"]) == (None, 3)     # transcription, locuteurs, écriture
@@ -1353,6 +1556,7 @@ def test_transcribe_renseigne_le_suivi_et_rend_visible_l_attente_du_creneau(
     assert fini["status"] == "done"
     entree = next(e for e in client.get("/api/jobs").json()["traitements"] if e["id"] == job_id)
     assert entree["en_attente"] is False and entree["statut"] == "done"
+    assert entree["en_attente_de"] is None
     assert entree["meeting"] == {"name": "suivi.md", "meeting_id": "M-SUIVI", "project_id": inbox.id}
     assert entree["etape"] == 1        # le pipeline simulé n'a émis que le code de transcription
-    assert attentes == [10_800]        # jamais les 900 s d'avant sur le chemin de l'API
+    assert attentes == [10_800]

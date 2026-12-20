@@ -25,6 +25,7 @@ from core import docid, library, llm, pipeline, projects, semantic, sensitivity
 from core.config import EMBED_DIM
 from core.stt_base import Segment, Transcript
 from tests.conftest import COMPTE_DE_TEST, compte_de_test
+from tests.integration.test_sensibilite_reunion import simuler_cr_openai
 
 pytestmark = pytest.mark.integration
 
@@ -93,7 +94,8 @@ def chaine(isolated_stores, tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline.config, "load_env", lambda: None)
     wav = tmp_path / "audio.wav"
     wav.write_bytes(b"wav")
-    for fonction, valeur in (("validate_input", None), ("probe_duration", 2.0), ("to_wav16k", wav),
+    monkeypatch.setattr(pipeline.media, "probe_duration", lambda path: 2.0 if path == wav else 180.0)
+    for fonction, valeur in (("validate_input", None), ("to_wav16k", wav),
                              ("pcm_sha256", "f" * 64), ("archive_audio", None),
                              ("archive_faithful", None), ("keep_original", None)):
         monkeypatch.setattr(pipeline.media, fonction, lambda *_a, _v=valeur, **_k: _v)
@@ -114,7 +116,7 @@ def _attendre(client: TestClient, job_id: str) -> dict:
     raise AssertionError("travail sans fin")
 
 
-def test_un_cr_devenu_ultra_et_autorise_en_cours_le_dit_dans_sa_provenance(chaine) -> None:
+def test_un_cr_devenu_ultra_et_autorise_en_cours_le_dit_dans_sa_provenance(chaine, monkeypatch) -> None:
     nom = "point.md"
     (chaine["sortie"] / nom).write_text(
         f"---\nid: {docid.nouveau()}\nmeeting_id: {docid.nouveau()}\nproject_id: {chaine['inbox'].id}\n"
@@ -124,20 +126,20 @@ def test_un_cr_devenu_ultra_et_autorise_en_cours_le_dit_dans_sa_provenance(chain
     semantic.reindex_all()
     reglage = chaine["client"].put("/api/compte/cloud-ultra", json={"autorise": True})
     assert reglage.status_code == 200 and reglage.json()["autorise"] is True
-    moteur = llm.MOTEURS["openai"]
-    repondre = moteur.chat_json
 
-    def puis_basculer(system, user, **options):
-        if not chaine["requetes"]:   # au premier appel du CR, le document passe en ultra
-            assert library.set_sensitivity(nom, ULTRA) == ULTRA
-        return repondre(system, user, **options)
+    def puis_basculer():
+        assert library.set_sensitivity(nom, ULTRA) == ULTRA
 
-    moteur.chat_json = puis_basculer
-    reponse = chaine["client"].post(f"/api/transcript/{nom}/report", params={"view_scope": chaine["inbox"].id},
+    simuler_cr_openai(monkeypatch, chaine["requetes"], apres_premier_post=puis_basculer)
+    # Attendre la fin du traitement avant d’inspecter les envois et la sensibilité du résultat.
+    # Le scénario autorise toujours la bascule en cours de rédaction, désormais par /report/jobs.
+    reponse = chaine["client"].post(f"/api/transcript/{nom}/report/jobs", params={"view_scope": chaine["inbox"].id},
                                     json={"llm_provider": "openai"})
     assert reponse.status_code == 200, reponse.text
+    etat = _attendre(chaine["client"], reponse.json()["job_id"])
+    assert etat["status"] == "done", etat
     assert len(chaine["requetes"]) > 1, "des appels sont partis après la bascule, avec autorisation"
-    meta = library.get_transcript(reponse.json()["name"])["meta"]
+    meta = library.get_transcript(etat["result"]["name"])["meta"]
     assert meta.get("envoi_ultra_autorise") is True, "la provenance du CR dit l'envoi ultra autorisé"
     # Sans aucune ECL : découplage ECL / CR, le CR n'extrait plus de faits.
     assert not (chaine["sortie"] / ".ecl").exists(), "aucune extraction de faits pendant le CR"

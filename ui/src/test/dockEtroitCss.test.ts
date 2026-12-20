@@ -1,12 +1,13 @@
 import { expect, it } from 'vitest'
 import css from '../App.css?raw'
 
-// jsdom ne dessine rien : ce test garde la RÈGLE ; la largeur du texte contre celle de l'entrée se mesure en capture (320, 360, 390 px).
-it('une entrée du dock ne peut pas être plus étroite que son libellé, et le dock se resserre sous 360 px', () => {
-  const i = css.indexOf('  .dock-item, .dock-plus { flex: 1 1 0;')
-  expect(i).toBeGreaterThan(-1)
-  expect(css.slice(i, css.indexOf('\n', i))).toMatch(/min-width:\s*min-content/)
-  const j = css.indexOf('@media (max-width: 360px)')
-  expect(j).toBeGreaterThan(-1)
-  expect(css.slice(j, css.indexOf('\n}\n', j))).toMatch(/\.dock\s*\{[^}]*padding:\s*5px/)
+// Les dimensions réelles et les libellés se vérifient en navigateur, jusqu'à 320 px.
+it('réserve une colonne par outil sur iPhone et trois entrées dans le reste de l’en-tête', () => {
+  const debut = css.indexOf('@media (max-width: 820px)')
+  const mobile = css.slice(debut, css.indexOf('\n}\n', debut))
+  expect(mobile).toMatch(/\.barre-haute\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) auto auto/)
+  expect(mobile).toMatch(/\.navigation-haute-item\s*\{[^}]*flex-direction:\s*column/)
+  expect(mobile).toMatch(/\.barre-recherche\s*\{[^}]*grid-area:\s*1 \/ 2/)
+  expect(mobile).toMatch(/\.reglages\s*\{[^}]*grid-area:\s*1 \/ 3/)
+  expect(mobile).toMatch(/\.recherche-mobile\s*\{\s*display:\s*grid/)
 })

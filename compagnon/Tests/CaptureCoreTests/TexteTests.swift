@@ -156,7 +156,6 @@ final class TexteTests: XCTestCase {
             XCTAssertEqual(Rappels.auDemarrage(visio: visio, .en).count, Rappels.auDemarrage(visio: visio).count)
             XCTAssertNotEqual(Rappels.auDemarrage(visio: visio, .en), Rappels.auDemarrage(visio: visio))
         }
-        XCTAssertEqual(ChoixVisio.toutLeSon(.fr), ChoixVisio.toutLeSon)
         XCTAssertEqual(ChoixVisio.aucunAppel(.fr), ChoixVisio.aucunAppel)
         let appel = LigneVisio(nom: "zoom.us", cible: "us.zoom.xos", joue: true, enAppel: true)
         XCTAssertEqual(appel.libelle(.fr), appel.libelle)
@@ -224,6 +223,15 @@ final class TexteTests: XCTestCase {
             let ligne = Texte.etiquette("a.wav", Texte.ligne(etat, actifs: 2, .en), .en)
             XCTAssertFalse(ligne.contains(" :"), ligne)
         }
+    }
+
+    func testLeTitreLocalReprendLeModeEtLaDateDuFichier() {
+        let appel = "visio-2026-12-19-23h5959.wav"
+        let video = "replay-2026-12-19-00h0000.wav"
+        XCTAssertEqual(Texte.titreCaptureLocale(appel, .fr), "Appel Visio du 19 déc.")
+        XCTAssertEqual(Texte.titreCaptureLocale(appel, .fr, avecHeure: true), "Appel Visio du 19 déc., 23:59")
+        XCTAssertEqual(Texte.titreCaptureLocale(video, .en), "Video on Dec 19")
+        XCTAssertEqual(Texte.titreCaptureLocale("extrait.wav", .fr), "extrait")
     }
 
     func testOublierLaLiaisonAUneEtiquetteDansLesDeuxLangues() {

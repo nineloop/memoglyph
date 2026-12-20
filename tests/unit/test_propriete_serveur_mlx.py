@@ -257,7 +257,7 @@ def test_serveur_non_notre_mais_FIGE_est_recupere_puis_remplace(moteur, monkeypa
 
 
 def test_serveur_non_notre_VIVANT_est_refuse_sans_etre_tue(moteur, monkeypatch):
-    """LA sûreté du lot : un serveur non-nôtre qui RÉPOND n'est jamais tué.
+    """Un serveur externe qui répond reste en vie.
 
     Sain, saturé, ou zombie « thread mort » resté vert : `/v1/models` répond, la
     sonde rend VRAI, et le moteur retombe sur le refus « ownership uniquement ».

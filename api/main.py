@@ -8,7 +8,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
+import os
 import re
+import shutil
+import sqlite3
+from concurrent.futures import Future
+from importlib import metadata
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -21,7 +27,8 @@ from pydantic import BaseModel, Field, StrictBool, field_validator
 
 import threading
 
-from core import config, pipeline, stt
+from core import config, media, stt
+from core import pipeline as pipeline  # Le module de calcul utilisé par les tests de l’API.
 from core import faithful_backfill
 from core import sensitivity
 from core import erreurs, llm, modeles_gratuits, resources
@@ -31,22 +38,47 @@ from core import semantic
 from core import voiceprint
 from core import maintenance
 from core import projects as project_store
-from . import auth, partages, portee
+from . import auth, envois, marques_reunions, migration_file, partages, portee, relance_voix, services_compte, traitement_calcul
+from .file_attente import (
+    Depot, FileAttente, OptionsCompteRendu, OptionsRelanceVoix,
+    OptionsTranscription, ReunionExistante, Traitement, source_transcription,
+)
+from .file_service import FileService
 from .refus import RefusAvecCode, corps_du_refus, refus_d_auth
-from .jobs import GROUPES_COMPTE_RENDU, JobManager, JobsBusy, creneau_du_traitement, plan_etapes
+from .jobs import GROUPES_COMPTE_RENDU, JobEvent, JobManager, JobsBusy, creneau_du_traitement, plan_etapes
 
 config.load_env()  # charge .env (HF_TOKEN) au démarrage de l'API
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Démarrage de l'API (remplace on_event, déprécié)."""
+    journal_creneau = logging.getLogger(resources.__name__)
+    journal_creneau.setLevel(logging.INFO)
+    if not journal_creneau.hasHandlers():
+        journal_creneau.addHandler(logging.StreamHandler())
     if auth.preparer_installation():
         # Le code lui-même n'est jamais journalisé : `./start.sh` le lit dans
         # son fichier, lisible par le seul propriétaire.
         print(f"[auth] aucun compte : code d'installation prêt dans {auth.CODE_PATH}")
+    _nettoyer_envois_retenus()
     _startup_reindex()
     _startup_finops()
-    yield
+    # Les gestionnaires légers sans relevé servent aussi à la bibliothèque et aux tests isolés.
+    if jobs._releve is None:
+        yield
+        return
+    base = FileAttente()
+    file = FileService(base, jobs._ecrire_releve, jobs._releve.with_name(".memoglyph-arret.lock"),
+                       migrer=lambda: migration_file.importer_v131(base, UPLOAD_DIR, jobs._releve))
+    _app.state.file_service = file
+    jobs.releve_durable = file.releve
+    file.demarrer()
+    try:
+        yield
+    finally:
+        file.arreter()
+        jobs.releve_durable = list
+        _app.state.file_service = None
 
 
 # Documentation interactive fermée : `/docs`, `/redoc` et
@@ -385,12 +417,10 @@ class ResultatsVoulus(BaseModel):
     locuteurs: StrictBool
 
 
-class ReglagesTraitement(BaseModel):
+class ReglagesCommuns(BaseModel):
     """Vocabulaire FERMÉ : un champ inconnu (dont un `identifiant`) est refusé, pas ignoré."""
     model_config = {"extra": "forbid"}
-    fournisseur: str
     langue: str = Field(max_length=12, pattern=r"^$|^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$")
-    resultats: ResultatsVoulus
     # Retenue SEULEMENT si elle est plus stricte que le défaut de l'instance : elle ne l'abaisse jamais (la plus stricte des deux
     # s'applique à la lecture, côté écran). Absente = pas de sensibilité retenue.
     sensibilite: Optional[str] = None
@@ -406,6 +436,11 @@ class ReglagesTraitement(BaseModel):
             raise ValueError("La sensibilité retenue doit être plus stricte que celle de l'instance, qu'elle ne peut pas abaisser.")
         return valeur
 
+
+class ReglagesTraitement(ReglagesCommuns):
+    fournisseur: str
+    resultats: ResultatsVoulus
+
     @field_validator("fournisseur")
     @classmethod
     def _fournisseur_du_registre(cls, valeur: str) -> str:
@@ -413,6 +448,10 @@ class ReglagesTraitement(BaseModel):
         if valeur not in llm.MOTEURS or valeur in llm.HORS_INTERFACE:
             raise ValueError("fournisseur inconnu")
         return valeur
+
+
+class ReglagesTranscription(ReglagesCommuns):
+    locuteurs: StrictBool = False
 
 
 @app.get("/api/compte/reglages-traitement")
@@ -426,6 +465,52 @@ def lire_reglages_traitement(request: Request) -> dict:
 def regler_reglages_traitement(request: Request, corps: ReglagesTraitement) -> dict:
     """Retient ces réglages pour le compte de la session, seul."""
     return {"reglages": auth.regler_traitement(portee.utilisateur(request), corps.model_dump(exclude_none=True))}
+
+
+@app.patch("/api/compte/reglages-traitement")
+def regler_reglages_transcription(request: Request, corps: ReglagesTranscription) -> dict:
+    """Retient les choix d'Ajouter sans réécrire les anciennes options omises."""
+    return {"reglages": auth.regler_transcription(
+        portee.utilisateur(request), langue=corps.langue,
+        locuteurs=corps.locuteurs if "locuteurs" in corps.model_fields_set else None,
+        sensibilite=corps.sensibilite, fournisseur_par_defaut=llm.FOURNISSEUR_DEFAUT,
+    )}
+
+
+class ServicesCompte(BaseModel):
+    model_config = {"extra": "forbid"}
+    transcription: Literal["whisper", "cohere", "mistral"] = stt.DEFAULT_ENGINE
+    compte_rendu: str = llm.FOURNISSEUR_DEFAUT
+    assistant: str = services_compte.ASSISTANT_LOCAL
+
+    @field_validator("compte_rendu", "assistant")
+    @classmethod
+    def fournisseur_du_registre(cls, valeur: str, info) -> str:
+        if info.field_name == "assistant" and valeur == services_compte.ASSISTANT_LOCAL:
+            return valeur
+        if not services_compte.fournisseur_connu(valeur):
+            raise ValueError("fournisseur inconnu")
+        return valeur
+
+
+@app.get("/api/compte/services")
+def lire_services(request: Request, destination_project_id: str = "",
+                  sensitivity_level: sensitivity.Sensibilite = sensitivity.SENSIBILITE_DEFAUT) -> dict:
+    compte = portee.utilisateur(request)
+    if destination_project_id.strip():
+        _, projet = portee.projet(compte, destination_project_id)
+        proprietaire = projet.owner
+    else:
+        inbox = portee.non_classe(compte)
+        proprietaire = inbox.owner if inbox else compte.identifiant
+    return services_compte.vue(auth.services_du_compte(compte.id), sensitivity_level, proprietaire)
+
+
+@app.patch("/api/compte/services")
+def regler_services(request: Request, corps: ServicesCompte) -> dict:
+    compte = portee.utilisateur(request)
+    reglages = auth.regler_services(compte, **corps.model_dump(exclude_unset=True))
+    return services_compte.vue(reglages, sensitivity.SENSIBILITE_DEFAUT, compte.identifiant)
 
 
 @app.delete("/api/jetons/{jeton_id}")
@@ -612,10 +697,7 @@ def _require_meeting_scope(meeting: dict, project_id: project_store.Portee) -> N
 
 def _proprietaire_du_dossier(directory: Path) -> Optional[str]:
     """Le compte propriétaire du projet de ce dossier (manifeste), ou None."""
-    try:
-        return project_store.load(directory).owner
-    except project_store.ProjectManifestError:
-        return None
+    return services_compte.proprietaire_du_dossier(directory)
 
 
 def _destination_projet(request: Request, destination_project_id: str = ""):
@@ -651,10 +733,8 @@ def _fournisseur_valide(brut: str) -> str:
         raise HTTPException(400, str(exc)) from exc
 
 
-# Le vocabulaire fermé de `core/sensitivity` : une valeur inconnue est refusée (422),
-# au PATCH comme à la transcription, au lieu d'être ramenée à `standard`, ce qui
-# rétrogradait en silence un document ultra-confidentiel sur une faute de frappe
-# (T2). La lecture, elle, reste douce (`sensitivity.normaliser`).
+# Le PATCH et la transcription refusent une sensibilité inconnue (422).
+# La lecture accepte les valeurs historiques via `sensitivity.normaliser`.
 _SensibiliteDemandee = sensitivity.Sensibilite
 
 
@@ -857,9 +937,15 @@ def get_config(request: Request) -> dict:
     # Sondé UNE fois : trois clés en dérivent, et sonder par clé multiplierait
     # les allers-retours vers le démon Ollama à chaque chargement de page.
     llm_ready = llm.disponibilite_declaree()
+    try:
+        metadata.version("pyannote.audio")
+        pyannote_installe = True
+    except metadata.PackageNotFoundError:
+        pyannote_installe = False
+    jeton_voix_configure = bool(config.HF_TOKEN)
     return {
         "engines": list(stt.ENGINES),
-        "default_engine": "whisper",
+        "default_engine": stt.DEFAULT_ENGINE,
         # Depuis le type fermé de `core/llm.py` : l'interface ne propose plus
         # que ce que le backend accepte réellement.
         # `llm.propose` : hors `HORS_INTERFACE`, et prêt quand le moteur l'exige (un
@@ -888,6 +974,7 @@ def get_config(request: Request) -> dict:
         "default_project": library.DEFAULT_PROJECT,
         "default_project_id": inbox.id if inbox else "",
         "whisper_model": config.WHISPER_MODEL,
+        "cohere_model": config.COHERE_STT_MODEL,
         "llm_model": config.LLM_MODEL,
         "mistral_chat_model": config.MISTRAL_CHAT_MODEL,
         # Le panneau expert affichait `whisper_model` quel que soit le moteur :
@@ -895,8 +982,10 @@ def get_config(request: Request) -> dict:
         # tournait pas.
         "mistral_stt_model": config.MISTRAL_STT_MODEL,
         "max_upload_mb": config.MAX_UPLOAD_MB,
+        "min_transcription_seconds": config.DUREE_MIN_TRANSCRIPTION_S,
         "supported_extensions": sorted(config.SUPPORTED_EXTS),
-        "diarization_available": bool(config.HF_TOKEN),
+        "diarization_available": pyannote_installe and jeton_voix_configure,
+        "diarization_setup": {"installed": pyannote_installe, "token_configured": jeton_voix_configure},
         # LA source : `{fournisseur → prêt}` construit depuis le registre, donc
         # un moteur ajouté y apparaît sans qu'on touche cette route.
         #
@@ -922,6 +1011,7 @@ def get_config(request: Request) -> dict:
         # Ajout seul : les champs ci-dessus ne changent pas. Calculé depuis `llm_ready`, sans second sondage ; ni clé,
         # ni nom de variable, ni adresse, ni modèle.
         "llm_etats": llm.etats_fournisseurs(llm_ready),
+        "ovh_compte_rendu": llm.ovh_compte_rendu(),
         # `ollama_available` et `mistral_api_key_configured` sont RETIRÉES.
         # Elles nommaient deux moteurs dans une charge utile qui
         # décrit désormais le registre entier, et `llm_ready` les remplace
@@ -1012,47 +1102,126 @@ def _deja_recue_par_travail(job) -> dict:
     return _reponse_deja_recue(nom, resultat) if nom else {"deja_recue": True, "job_id": job.id}
 
 
+def _deja_recue_durable(traitement: Traitement) -> dict:
+    resultat = traitement.suivi.reunion or {}
+    nom = resultat.get("name")
+    return _reponse_deja_recue(nom, resultat) if nom else {"deja_recue": True, "job_id": traitement.depot.id}
+
+
+def _service_file(request: Request) -> FileService | None:
+    return getattr(request.app.state, "file_service", None)
+
+
 class DoublonRefuse(Exception):
     """Le même compte a déjà ce fichier en attente ou en cours : refus 409."""
 
-    def __init__(self, existant) -> None:
-        super().__init__(existant.id)
-        self.existant = existant
+    def __init__(self, identifiant: str, titre: str) -> None:
+        super().__init__(identifiant)
+        self.identifiant, self.titre = identifiant, titre
 
 
 @app.exception_handler(DoublonRefuse)
 async def _doublon_refuse(_request: Request, exc: DoublonRefuse) -> JSONResponse:
     """Corps PLAT (comme le refus d'envoi vers le cloud) : de quoi dire une phrase claire et suivre le traitement existant."""
     return JSONResponse({"detail": "Ce fichier est déjà en cours de traitement.", "code": "transcribe.duplicate",
-                         "job_id": exc.existant.id, "titre": exc.existant.titre}, status_code=409)
+                         "job_id": exc.identifiant, "titre": exc.titre}, status_code=409)
+
+
+def _reunion_de_l_envoi(compte: auth.Utilisateur, sha256: str) -> dict[str, str] | None:
+    """Un document terminé pour cet envoi, toujours présent dans la portée du compte."""
+    identifiants = envois.documents_termines(compte.id, sha256)
+    if not identifiants:
+        return None
+    projets = {dossier.resolve(): projet.id for dossier, projet in portee.projets_visibles(compte)}
+    for identifiant in identifiants:
+        fichier = library.transcript_path(identifiant)
+        if fichier is None or fichier.is_symlink():
+            continue
+        projet_id = projets.get(fichier.parent.resolve())
+        if projet_id is None:
+            continue
+        try:
+            meta, _ = library._split_frontmatter(fichier.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        if meta.get("id") != identifiant or meta.get("interrupted"):
+            continue
+        titre = meta.get("title")
+        return {"name": fichier.name, "project_id": projet_id,
+                "titre": titre if isinstance(titre, str) and titre else fichier.stem}
+    return None
+
+
+_PREFIXE_ENVOI_RETENU = ".envoi-retenu-"
 
 
 def _effacer_envoi(job_id: str) -> None:
     """Efface le fichier reçu d'un traitement et son dossier. Idempotent ; sans effet s'il n'y en a pas (régénération)."""
     dossier = UPLOAD_DIR / job_id
-    if not dossier.is_dir():
+    if dossier.is_symlink():
         return
-    for fichier in dossier.glob("*"):
-        fichier.unlink(missing_ok=True)
+    if dossier.is_dir():
+        for fichier in dossier.glob("*"):
+            fichier.unlink(missing_ok=True)
+        try:
+            dossier.rmdir()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return  # Le marqueur reste si le dossier n'a pas pu être retiré.
+    (UPLOAD_DIR / f"{_PREFIXE_ENVOI_RETENU}{job_id}").unlink(missing_ok=True)
+
+
+def _nettoyer_envois_retenus() -> None:
+    """Au redémarrage, le gestionnaire en mémoire ne peut plus accepter ces décisions."""
+    for marqueur in UPLOAD_DIR.glob(f"{_PREFIXE_ENVOI_RETENU}*"):
+        job_id = marqueur.name.removeprefix(_PREFIXE_ENVOI_RETENU)
+        if not re.fullmatch(r"[0-9a-f]{12}", job_id) or marqueur.is_symlink() or not marqueur.is_file():
+            continue
+        try:
+            _effacer_envoi(job_id)
+        except OSError:
+            logging.getLogger(__name__).warning("Nettoyage d'un envoi retenu impossible")
+
+
+def _duree_compacte(secondes: float) -> str:
+    minutes, reste = divmod(int(secondes), 60)
+    if not minutes:
+        return f"{reste} s"
+    return f"{minutes} min {reste} s" if reste else f"{minutes} min"
+
+
+def _refuser_audio_trop_court(source: Path) -> None:
     try:
-        dossier.rmdir()
+        duree = media.probe_duration(source)
     except OSError:
-        pass
+        # Le chemin de traitement conserve son diagnostic si ffprobe est indisponible.
+        return
+    minimum = config.DUREE_MIN_TRANSCRIPTION_S
+    if 0 < duree < minimum:
+        minutes, reste = divmod(minimum, 60)
+        seuil = f"{minutes} minute{'s' if minutes > 1 else ''}" if not reste else _duree_compacte(minimum)
+        raise RefusAvecCode(
+            422, f"Enregistrement trop court : il faut au moins {seuil} pour le transcrire. "
+                 f"Celui-ci dure {_duree_compacte(duree)}.",
+            code="audio.too_short",
+            params={"minimum_seconds": minimum, "duration_seconds": duree},
+        )
 
 
 @app.post("/api/transcribe")
 async def transcribe(
     request: Request,
     file: UploadFile,
-    engine: str = Form("whisper"),
+    engine: str | None = Form(None),
+    audio_sur_ce_mac: bool = Form(False),
     language: str = Form(""),
     mistral_api_key: str = Form(""),
     llm_provider: str = Form(""),
-    diarize: bool = Form(False),
+    diarize: bool = Form(True),
     profile: bool = Form(False),
-    report_on: bool = Form(True),
     timestamps: bool = Form(True),
-    # Vocabulaire fermé, comme le PATCH (T2) : une valeur inconnue rend 422 avant
+    # Vocabulaire fermé, comme le PATCH : une valeur inconnue rend 422 avant
     # toute réservation et tout envoi ; absente (ou vide, que FastAPI lit comme absente),
     # elle vaut `standard`.
     sensitivity_level: _SensibiliteDemandee = Form(sensitivity.SENSIBILITE_DEFAUT),
@@ -1060,38 +1229,47 @@ async def transcribe(
     capture_application: str = Form(""),
     capture_mode: str = Form(""),
     capture_id: str = Form(""),
+    verifier_doublon_termine: bool = Form(False),
 ) -> dict:
     # La provenance d'abord : invalide, elle est refusée avant tout travail. Puis la capture déjà
     # reçue (réponse perdue, renvoi) : elle ne dépend ni de la destination ni de la place.
     capture = _provenance_capture(capture_application, capture_mode, capture_id)
     capture_id = (capture or {}).get("capture_id", "")
     compte = portee.utilisateur(request)
+    file_service = _service_file(request)
     if capture_id:
         deja = _reunion_de_la_capture(compte, capture_id)
         if deja:
             return deja
+        if file_service:
+            capture_deposee = file_service.base.chercher_capture(compte.id, capture_id)
+            if capture_deposee:
+                return _deja_recue_durable(capture_deposee)
     # Refuse une portée, un projet ou un fournisseur inconnu AVANT de réserver
     # un job et d'uploader le fichier. Valider dans le job de fond serait trop
     # tard : la réponse HTTP est déjà partie en 200, et l'utilisateur ne saurait
     # qu'à la fin que son choix de moteur était invalide.
     target_dir, projet_destination = _destination_projet(request, destination_project_id)
     llm_provider = _fournisseur_valide(llm_provider)
-    # Avant la réservation et l'envoi : la transcription, puis le profil et le CR
-    # quand ils sont demandés, restent locaux pour un document ultra-confidentiel,
+    # Avant la réservation et l'envoi : la transcription et le profil éventuel
+    # restent locaux pour un document ultra-confidentiel,
     # sauf si le propriétaire du projet de destination autorise le cloud.
     proprietaire = _proprietaire_du_dossier(target_dir)
-    _refuser_le_cloud(sensitivity_level, local=stt.est_local(engine), proprietaire=proprietaire)
-    if report_on or profile:
+    moteur_implicite = engine is None and "engine" not in await request.form()
+    if moteur_implicite:
+        choix = auth.services_du_compte(compte.id)["transcription"]
+        engine = services_compte.moteur_transcription(choix, sensitivity_level, proprietaire)
+        if audio_sur_ce_mac and not stt.est_local(engine):
+            engine = stt.DEFAULT_ENGINE
+    else:
+        engine = engine or stt.DEFAULT_ENGINE
+        _refuser_le_cloud(sensitivity_level, local=stt.est_local(engine), proprietaire=proprietaire)
+    if profile:
         _refuser_le_cloud(sensitivity_level, local=llm.est_local(llm_provider),
                           proprietaire=proprietaire)
         _refuser_modele_gratuit(sensitivity_level, fournisseur=llm_provider)
-    if report_on and not timestamps:
-        # Chaque phrase d'un CR cite `[source HH:MM:SS]` : sans horodatage, il
-        # finirait sur zéro unité, après la transcription entière.
-        raise RefusAvecCode(400, "Un compte rendu exige les horodatages : activez-les "
-                                 "ou retirez le compte rendu.", code="transcribe.timestamps.required")
 
-    safe_name = Path(file.filename or "upload").name
+    safe_name = Path((file.filename or "upload").replace("\\", "/")).name
     if safe_name in {"", ".", ".."}:
         safe_name = "upload"
     suivi = dict(
@@ -1099,29 +1277,46 @@ async def transcribe(
         titre=Path(safe_name).stem, projet_id=projet_destination.id,
         projet_nom=projet_destination.name,
         jeton=getattr(request.state, "jeton_id", None),
-        plan=plan_etapes(diarize=diarize, profile=profile, report_on=report_on))
+        plan=plan_etapes(diarize=diarize, profile=profile),
+        sans_limite=file_service is not None)
     try:
         if capture_id:
             # Recherche et création sous le même verrou : deux envois rapprochés de la même capture
             # ne donnent qu'un traitement. Un traitement en échec ne compte pas.
-            job, cree = jobs.create_or_find_capture(compte.id, capture_id, **suivi)
-            if not cree:
-                return _deja_recue_par_travail(job)
+            while True:
+                # La file durable peut prendre le relais du job provisoire pendant l'attente.
+                if file_service and (precedent := file_service.base.chercher_capture(compte.id, capture_id)):
+                    return _deja_recue_durable(precedent)
+                job, cree = jobs.create_or_find_capture(compte.id, capture_id, depot_capture=Future(), **suivi)
+                if cree:
+                    break
+                ancien_depot = job.depot_capture
+                if ancien_depot is None or await asyncio.shield(asyncio.wrap_future(ancien_depot)):
+                    return _deja_recue_par_travail(job)
         else:
             job = jobs.create(owner=compte.id, nature="transcription", **suivi)
     except JobsBusy as exc:
         raise RefusAvecCode(429, str(exc), code="resources.busy")
 
-    job_upload_dir = UPLOAD_DIR / job.id
-    job_upload_dir.mkdir(parents=True, exist_ok=True)
+    dossier_durable = (file_service.base.racine / job.id) if file_service else None
+    job_upload_dir = dossier_durable / "source" if dossier_durable else UPLOAD_DIR / job.id
     dest = job_upload_dir / safe_name
     # Écriture EN FLUX avec plafond : `await file.read()` chargeait tout le
     # fichier en mémoire, sans limite (une vidéo peut faire des Go).
     limit = config.MAX_UPLOAD_MB * 1024 * 1024
     written = 0
     empreinte = hashlib.sha256()
+    reunion = None
     try:
+        # Si le dépôt précédent vient de passer de la réservation à SQLite, il est déjà reçu.
+        if capture_id and file_service and (precedent := file_service.base.chercher_capture(compte.id, capture_id)):
+            jobs.discard(job)
+            job.depot_capture.set_result(False)
+            return _deja_recue_durable(precedent)
+        job_upload_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         with dest.open("wb") as out:
+            if dossier_durable:
+                os.fchmod(out.fileno(), 0o600)
             while chunk := await file.read(1024 * 1024):
                 empreinte.update(chunk)
                 written += len(chunk)
@@ -1131,77 +1326,75 @@ async def transcribe(
                         code="transcribe.file.tooLarge",
                     )
                 out.write(chunk)
+            if dossier_durable:
+                out.flush()
+                os.fsync(out.fileno())
+        await asyncio.to_thread(_refuser_audio_trop_court, dest)
         # Un second envoi du MÊME contenu par le même compte, pendant que le premier attend ou tourne, est refusé.
         # Jamais pour un envoi de capture (le compagnon se reconnaît à son identifiant : un 409 serait
         # pour lui un refus définitif) ni pour un JETON d'appareil : le refus nommerait un traitement de la session,
         # que le jeton n'a pas le droit de voir (`_job_du_compte`). Le refus passe par le nettoyage ci-dessous, comme un 413.
-        if not capture_id and not getattr(request.state, "par_jeton", False):
-            existant = jobs.enregistrer_envoi(job, empreinte.hexdigest())
+        sha256_envoi = empreinte.hexdigest()
+        verifier_envoi = not capture_id and not getattr(request.state, "par_jeton", False)
+        if verifier_envoi:
+            existant = jobs.enregistrer_envoi(job, sha256_envoi)
             if existant is not None:
-                raise DoublonRefuse(existant)
-    except Exception:
+                raise DoublonRefuse(existant.id, existant.titre)
+            if file_service:
+                durable = file_service.base.chercher_doublon(compte.id, sha256_envoi)
+                if durable:
+                    raise DoublonRefuse(durable.depot.id, durable.depot.titre)
+            if verifier_doublon_termine:
+                try:
+                    reunion = await asyncio.to_thread(_reunion_de_l_envoi, compte, sha256_envoi)
+                except sqlite3.Error:
+                    logging.getLogger(__name__).warning("Vérification du doublon terminé indisponible")
+        langue_du_compte = (auth.reglages_traitement(compte) or {}).get("langue") or None
+        cle = mistral_api_key.strip() or None
+        depot = Depot(
+            id=job.id, compte_id=compte.id, jeton_id=job.jeton, capture_id=capture_id or None,
+            empreinte=sha256_envoi if verifier_envoi else None, empreinte_source=sha256_envoi,
+            titre=job.titre, projet_id=job.projet_id, projet_nom=job.projet_nom, plan=job.plan,
+            cle_fournie=cle is not None, reunion_existante=ReunionExistante.model_validate(reunion) if reunion else None,
+            options=OptionsTranscription(fichier=safe_name, moteur=engine, moteur_implicite=moteur_implicite,
+                                         langue=language.strip() or None,
+                                         langue_secours=langue_du_compte, fournisseur=llm_provider,
+                                         diariser=diarize, profiler=profile,
+                                         horodatages=timestamps, sensibilite=sensitivity_level, capture=capture),
+        )
+        if file_service:
+            try:
+                file_service.deposer(depot, cle)
+            except sqlite3.IntegrityError:
+                doublon = file_service.base.chercher_doublon(compte.id, depot.empreinte) if depot.empreinte else None
+                if doublon:
+                    raise DoublonRefuse(doublon.depot.id, doublon.depot.titre) from None
+                raise
+    except (Exception, asyncio.CancelledError):
         # L'upload n'aboutira pas : rendre le slot, sinon le job reste « pending »
         # pour toujours et bloque les transcriptions suivantes.
         jobs.discard(job)
+        if job.depot_capture is not None:
+            job.depot_capture.set_result(False)
         dest.unlink(missing_ok=True)
-        job_upload_dir.rmdir()
+        if job_upload_dir.is_dir():
+            job_upload_dir.rmdir()
+        if dossier_durable and dossier_durable.is_dir():
+            dossier_durable.rmdir()
         raise
+
+    if file_service:
+        if job.depot_capture is not None:
+            job.depot_capture.set_result(True)
+        jobs.discard(job)
+        return {"job_id": job.id, "reunion_existante": reunion} if reunion else {"job_id": job.id}
 
     def target_locked(cb):
         try:
-            # L'attente d'un quota atteint (429) d'un fournisseur nommé : UN contexte autour du profilage ET du compte rendu
-            # automatique (même fil, un seul plafond de 300 s pour la transcription), pause dite à la fraction courante.
-            from core import attente_quota  # noqa: PLC0415
-            with attente_quota.suivre(cb) as progression:
-                out_path, content = pipeline.run(
-                    dest,
-                    engine_name=engine,
-                    language=language.strip() or None,
-                    mistral_api_key=mistral_api_key.strip() or None,
-                    llm_provider=llm_provider,  # déjà validé à la frontière
-                    diarize_on=diarize,
-                    profile_on=profile,
-                    report_on=report_on,
-                    timestamps=timestamps,
-                    sensitivity=sensitivity_level,
-                    capture=capture,
-                    progress=progression,
-                    output_dir=target_dir,
-                    # Texte affiché au fil de l'eau (transcription progressive).
-                    on_partial=lambda chunk: jobs.push(job, {"type": "partial", "text": chunk}),
-                )
-            library.sync_file(out_path)  # met à jour l'index FTS immédiatement
-            # Ces deux index sont DÉRIVÉS : leur échec ne doit pas perdre le
-            # Markdown, qui fait foi. Mais il était avalé par un `pass` nu —
-            # or l'index sémantique passe TOUJOURS par Ollama (semantic.py
-            # appelle llm_ollama.embed sans routage). En mode Mistral Cloud sans
-            # Ollama, la transcription réussissait puis « Recherche par le sens »
-            # et l'Assistant restaient muets, sans que rien ne l'explique.
-            avertissements: list[str] = []
-            for etiquette, indexer in (
-                ("recherche par le sens", semantic.index_name),
-                ("registre des voix", voiceprint.index_name),
-            ):
-                try:
-                    indexer(out_path.name)
-                except Exception as exc:  # noqa: BLE001 — le Markdown reste intact
-                    avertissements.append(f"{etiquette} indisponible : {exc}")
-                    jobs.push(job, {"type": "warning", "text": avertissements[-1]})
-            resultat = {"name": out_path.name, "content": content}
-            # L'identité de la réunion, pour que le compagnon ouvre la réunion elle-même
-            # (`?projet=…&reunion=…`) plutôt que la bibliothèque.
-            meta, _ = library._split_frontmatter(out_path.read_text(encoding="utf-8"))
-            for cle in ("meeting_id", "project_id"):
-                if isinstance(meta.get(cle), str) and meta[cle]:
-                    resultat[cle] = meta[cle]
-            # Une diarisation manquée laisse le transcript sans locuteurs : l'enrichissement
-            # est optionnel (la transcription survit), mais son échec se dit ici aussi.
-            if isinstance(meta.get("diarization_error"), str) and meta["diarization_error"].strip():
-                avertissements.append(f"diarisation indisponible, locuteurs non identifiés : {meta['diarization_error']}")
-                jobs.push(job, {"type": "warning", "text": avertissements[-1]})
-            if avertissements:  # absent quand tout va bien : pas de bruit inutile
-                resultat["warnings"] = avertissements
-            return resultat
+            def publier(event: dict) -> None:
+                jobs.push(job, event)
+
+            return traitement_calcul.transcrire(depot, dest, target_dir, cle, cb, publier)
         finally:
             dest.unlink(missing_ok=True)
             try:
@@ -1214,14 +1407,33 @@ async def transcribe(
         # cette enveloppe, pipeline.run rendait le jeton avant semantic/voix.
         # L'attente du créneau se VOIT (`en_attente`) et peut être annulée : `creneau_du_traitement`.
         try:
-            with creneau_du_traitement(job, "traitement"):
+            with creneau_du_traitement(job, "travail de transcription"):
                 return target_locked(cb)
         finally:
             # `target_locked` efface le fichier reçu quand il a tourné. Si le créneau n'a jamais été obtenu
             # (« trop d'attente », annulation), c'est ici : sans cela le fichier restait sur disque.
             _effacer_envoi(job.id)
 
-    jobs.run(job, target)
+    if reunion is not None:
+        try:
+            # Après un redémarrage, seul ce marqueur distingue la copie retenue d'un autre envoi.
+            (UPLOAD_DIR / f"{_PREFIXE_ENVOI_RETENU}{job.id}").touch(mode=0o600, exist_ok=False)
+            jobs.retenir_envoi(job, target, lambda: _effacer_envoi(job.id))
+        except (OSError, RuntimeError):
+            jobs.discard(job)
+            _effacer_envoi(job.id)
+            raise
+        return {"job_id": job.id, "reunion_existante": reunion}
+    try:
+        jobs.run(job, target)
+    except RuntimeError:
+        jobs.discard(job)
+        if job.depot_capture is not None:
+            job.depot_capture.set_result(False)
+        _effacer_envoi(job.id)
+        raise
+    if job.depot_capture is not None:
+        job.depot_capture.set_result(True)
     return {"job_id": job.id}
 
 
@@ -1257,16 +1469,128 @@ def _job_du_compte(request: Request, job_id: str):
     return job
 
 
+def _durable_du_compte(request: Request, job_id: str) -> tuple[FileService | None, Traitement | None]:
+    service = _service_file(request)
+    if service is None:
+        return None, None
+    traitement = service.base.lire(job_id, portee.utilisateur(request).id)
+    if traitement is not None and getattr(request.state, "par_jeton", False):
+        jeton = getattr(request.state, "jeton_id", None)
+        if jeton is None or traitement.depot.jeton_id != jeton:
+            raise HTTPException(404, "Job inconnu")
+    return service, traitement
+
+
+class DecisionEnvoi(BaseModel):
+    ajouter: StrictBool
+
+
+@app.post("/api/jobs/{job_id}/upload-decision")
+def decider_envoi(request: Request, job_id: str, decision: DecisionEnvoi) -> dict:
+    file_service, traite = _durable_du_compte(request, job_id)
+    if file_service and traite:
+        if traite.depot.reunion_existante is not None:
+            if decision.ajouter:
+                choisi = file_service.base.confirmer(traite)
+                etats_confirmes = ("en_attente", "en_cours", "termine", "echec", "bloque", "a_reprendre")
+            else:
+                choisi = file_service.abandonner(traite) if traite.etat == "attend_decision" else False
+                etats_confirmes = ("annule",)
+            if not choisi:
+                courant = file_service.base.lire(job_id, traite.depot.compte_id)
+                choisi = courant is not None and courant.etat in etats_confirmes
+            if choisi:
+                file_service.changement()
+                return {"job_id": job_id}
+        raise RefusAvecCode(409, "L’envoi a déjà fait l’objet d’une décision.", code="job.decision.impossible")
+    try:
+        job = _job_du_compte(request, job_id)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+    else:
+        if jobs.decider_envoi(job, decision.ajouter):
+            return {"job_id": job.id}
+    raise RefusAvecCode(404, "Cet envoi n’est plus disponible. Choisissez de nouveau le fichier.",
+                       code="transcribe.upload.expired")
+
+
 @app.post("/api/jobs/{job_id}/cancel")
 def annuler_traitement(request: Request, job_id: str) -> dict:
     """Annule un traitement EN ATTENTE de place. Session seulement : la route n'est pas dans
     `ROUTES_DU_COMPAGNON`. Un autre compte, ou un identifiant inconnu : le même 404. Idempotent."""
+    file_service, traite = _durable_du_compte(request, job_id)
+    if file_service and traite:
+        if not file_service.annuler(traite):
+            courant = file_service.base.lire(job_id, traite.depot.compte_id)
+            if courant is None or courant.etat != "annule":
+                raise AnnulationImpossible(courant.etat if courant else traite.etat)
+        file_service.changement()
+        return {"statut": "annule", "job_id": job_id}
     job = _job_du_compte(request, job_id)
     etat = jobs.annuler(job)
     if etat != "annule":
         raise AnnulationImpossible(etat)
     _effacer_envoi(job.id)              # le fichier reçu part tout de suite, sans attendre le réveil du fil
     return {"statut": "annule", "job_id": job.id}
+
+
+class RelanceTraitement(BaseModel):
+    mistral_api_key: str | None = None
+
+
+@app.post("/api/jobs/{job_id}/restart")
+def relancer_traitement(request: Request, job_id: str, body: RelanceTraitement | None = None) -> dict:
+    service, traitement = _durable_du_compte(request, job_id)
+    if service is None or traitement is None:
+        raise HTTPException(404, "Job inconnu")
+    options = traitement.depot.options
+    if isinstance(options, OptionsTranscription) and traitement.etat in ("a_reprendre", "annule", "bloque", "echec"):
+        dossier = service.base.racine / traitement.depot.id
+        if not dossier.is_symlink() and (source := source_transcription(dossier, options.fichier)):
+            _refuser_audio_trop_court(source)
+    cle = ((body.mistral_api_key or "").strip() or None) if body else None
+    if service.cle_de_relance_requise(traitement) and not cle:
+        raise RefusAvecCode(409, "Fournissez de nouveau la clé de ce traitement.", code="job.credentials.required")
+    try:
+        relance = service.relancer(traitement, cle)
+    except sqlite3.IntegrityError:
+        if isinstance(traitement.depot.options, OptionsRelanceVoix):
+            raise RefusAvecCode(409, "Une relance des voix est déjà déposée pour ce transcript.",
+                                code="voices.redo.duplicate") from None
+        raise RefusAvecCode(409, "Ce fichier est déjà dans la file.", code="transcribe.duplicate") from None
+    if not relance:
+        raise RefusAvecCode(409, "Ce traitement ne peut pas être relancé.", code="job.restart.impossible")
+    return {"statut": "en_attente", "job_id": job_id}
+
+
+@app.post("/api/jobs/{job_id}/abandon")
+def abandonner_traitement(request: Request, job_id: str) -> dict:
+    service, traitement = _durable_du_compte(request, job_id)
+    if service is None or traitement is None:
+        raise HTTPException(404, "Job inconnu")
+    if traitement.etat != "annule" and (traitement.etat != "a_reprendre" or not service.abandonner(traitement)):
+        raise RefusAvecCode(409, "Ce traitement ne peut pas être abandonné.", code="job.abandon.impossible")
+    service.changement()
+    return {"statut": "annule", "job_id": job_id}
+
+
+@app.delete("/api/jobs/{job_id}/file")
+def supprimer_fichier_du_traitement(request: Request, job_id: str) -> dict:
+    service, traitement = _durable_du_compte(request, job_id)
+    if service is None or traitement is None:
+        raise HTTPException(404, "Job inconnu")
+
+    def nettoyer() -> None:
+        try:
+            shutil.rmtree(service.base.racine / traitement.depot.id)
+        except FileNotFoundError:
+            pass
+
+    if not service.retirer_annule(traitement, nettoyer):
+        raise RefusAvecCode(409, "Annulez d’abord ce traitement.", code="job.delete.impossible")
+    service.changement()
+    return {"job_id": job_id}
 
 
 @app.get("/api/jobs")
@@ -1276,20 +1600,52 @@ def traitements_du_compte(request: Request) -> dict:
     Même contrôle de propriétaire que `_job_du_compte`. Avec un JETON d'appareil, la liste se limite
     aux traitements nés de ce jeton : aucun titre, projet ni état d'une autre réunion. Les comptes
     (`actifs`, `en_attente`) ne comptent jamais que les traitements du compte.
+    Les dépôts de capture de cet historique ont une projection `capture`. Les états `voix` et
+    `compte_rendu` et le lien de réunion ne sont disponibles qu'après une transcription accessible.
     """
-    du_compte = jobs.list_for(portee.utilisateur(request).id)
+    compte = portee.utilisateur(request)
+    du_compte = jobs.list_for(compte.id)
     attente = [j for j in du_compte if j.status == "pending"
                or (j.status == "running" and j.en_attente)]
     en_cours = [j for j in du_compte if j.status == "running" and not j.en_attente]
-    if getattr(request.state, "par_jeton", False):
-        jeton = getattr(request.state, "jeton_id", None)
+    par_jeton = getattr(request.state, "par_jeton", False)
+    jeton = getattr(request.state, "jeton_id", None) if par_jeton else None
+    if par_jeton:
         visibles = [j for j in du_compte if jeton is not None and j.jeton == jeton]
     else:
         visibles = du_compte
     # Les actifs d'abord (stable : l'ordre récent → ancien est conservé dans chaque groupe).
     visibles.sort(key=lambda j: j.status not in ("pending", "running"))
+    liste = [JobManager.entree_liste(j) for j in visibles]
+    file_service = _service_file(request)
+    if file_service:
+        durables = file_service.base.lister(compte.id, None, historique=config.MAX_JOB_HISTORY)
+        attente.extend(t for t in durables if t.etat == "en_attente")
+        en_cours.extend(t for t in durables if t.etat == "en_cours")
+        if jeton is not None:
+            captures = [t for t in durables if t.depot.jeton_id == jeton and t.depot.capture_id
+                        and isinstance(t.depot.options, OptionsTranscription)]
+            projets = {p.id: chemin for chemin, p in portee.projets_visibles(compte)} if any(
+                t.etat == "termine" for t in captures) else {}
+            redactions = {(t.depot.projet_id, t.depot.options.document_id) for t in durables
+                          if t.etat in ("en_attente", "en_cours") and isinstance(t.depot.options, OptionsCompteRendu)}
+            etats_captures = {
+                t.depot.id: {**marques_reunions.etat_capture(t, projets, redactions), "depose": t.depose}
+                for t in captures
+            }
+        for traitement in durables:
+            if not par_jeton or (jeton is not None and traitement.depot.jeton_id == jeton):
+                ligne = file_service.vue(traitement)
+                if jeton is not None and traitement.depot.id in etats_captures:
+                    ligne["capture"] = etats_captures[traitement.depot.id]
+                liste.append(ligne)
+        liste.sort(key=lambda t: t["statut"] not in ("pending", "running"))
+    if par_jeton:
+        # Le client existant lit ces quatre champs. La projection de capture n'y ajoute aucun texte libre.
+        champs = ("id", "titre", "projet_nom", "statut", "capture")
+        liste = [{champ: ligne[champ] for champ in champs if champ in ligne} for ligne in liste]
     return {
-        "traitements": [JobManager.entree_liste(j) for j in visibles],
+        "traitements": liste,
         # « N en cours · M en attente » : un traitement qui attend le créneau n'est PAS en cours.
         "actifs": len(en_cours),
         "en_attente": len(attente),
@@ -1310,6 +1666,9 @@ def _vue_du_compagnon(request: Request, donnees: dict) -> Optional[dict]:
     if donnees.get("type") == "partial":
         return None
     vue = dict(donnees)
+    for champ in ("etat_file", "reunion_existante", "cle_requise", "etape_arret", "etapes_faites", "position",
+                  "titulaire_depuis", "titulaire_titre"):
+        vue.pop(champ, None)
     if isinstance(vue.get("result"), dict):
         vue["result"] = {k: vue["result"][k] for k in ("name", "warnings", "meeting_id", "project_id")
                          if k in vue["result"]}
@@ -1318,6 +1677,9 @@ def _vue_du_compagnon(request: Request, donnees: dict) -> Optional[dict]:
 
 @app.get("/api/jobs/{job_id}")
 def job_status(request: Request, job_id: str) -> dict:
+    service, traitement = _durable_du_compte(request, job_id)
+    if service and traitement:
+        return _vue_du_compagnon(request, service.snapshot(traitement))
     job = _job_du_compte(request, job_id)
     return _vue_du_compagnon(request, jobs.snapshot(job))
 
@@ -1328,7 +1690,8 @@ async def job_events(
     job_id: str,
     last_event_id: Optional[str] = Header(default=None, alias="Last-Event-ID"),
 ) -> StreamingResponse:
-    job = _job_du_compte(request, job_id)
+    file_service, traitement = _durable_du_compte(request, job_id)
+    job = _job_du_compte(request, job_id) if traitement is None else None
     try:
         cursor = int(last_event_id) if last_event_id is not None else 0
         if cursor < 0:
@@ -1336,13 +1699,28 @@ async def job_events(
     except ValueError as exc:
         raise HTTPException(400, "Last-Event-ID invalide") from exc
 
+    def lire_evenements():
+        if not file_service or not traitement:
+            return jobs.events_after(job, cursor)
+        courant = file_service.base.lire(job_id, traitement.depot.compte_id)
+        if courant is None:
+            return [], "error"
+        evenements = file_service.evenements_apres(courant, cursor)
+        status = file_service.statut(courant)
+        if status in ("done", "error"):
+            snapshot = file_service.snapshot(courant)
+            evenement = {"type": status, "etat_file": courant.etat, "result": snapshot["result"],
+                         "error": snapshot["error"], "code": snapshot["error_code"], "params": snapshot["error_params"]}
+            evenements.append(JobEvent(max(cursor, evenements[-1].id if evenements else 0) + 1, evenement))
+        return evenements, status
+
     async def gen():
         nonlocal cursor
         loop = asyncio.get_running_loop()
         last_activity = loop.time()
         yield "retry: 1000\n\n"
         while True:
-            new, status = jobs.events_after(job, cursor)
+            new, status = await asyncio.to_thread(lire_evenements) if traitement else lire_evenements()
             for event in new:
                 cursor = event.id
                 vue = _vue_du_compagnon(request, event.payload)
@@ -1439,6 +1817,7 @@ class AskBody(BaseModel):
     scope: RagScope
     llm_provider: str = ""
     mistral_api_key: Optional[str] = None
+    service_du_compte: StrictBool = False
 
 
 @app.post("/api/ask")
@@ -1466,14 +1845,25 @@ def ask(request: Request, body: AskBody) -> dict:
     # `ValueError` et n'est capturé par aucun `except` de cette route — un
     # fournisseur inconnu sortait donc en 500 brut. Le refus du fournisseur
     # inconnu ne doit pas couvrir que `/api/transcribe`.
-    fournisseur = _fournisseur_valide(body.llm_provider)
+    choix = body.llm_provider.strip()
+    if body.service_du_compte:
+        retenu = auth.services_du_compte(compte.id)["assistant"]
+        if choix != services_compte.fournisseur_assistant(retenu):
+            choix = ""
+    if choix:
+        fournisseur = _fournisseur_valide(choix)
+    else:
+        fournisseur = services_compte.fournisseur_local()
+        if fournisseur is None:
+            raise RefusAvecCode(503, "Assistant indisponible sur ce Mac", code="ask.unavailable")
     try:
-        return rag.ask(
+        reponse = rag.ask(
             q,
             project_id=project_id,
             provider=fournisseur,
             mistral_api_key=body.mistral_api_key,
         )
+        return {**reponse, "assistant_effectif": choix or services_compte.ASSISTANT_LOCAL} if body.service_du_compte else reponse
     except rag.PassagesUltraConfidentiels as exc:
         raise RefusAvecCode(403, str(exc), code="ask.ultra.blocked") from exc
     except resources.ResourcesBusy as exc:
@@ -1517,20 +1907,25 @@ def get_meetings(
     profiled: Optional[bool] = None,
     view_scope: str = "",
 ) -> list[dict]:
-    return library.list_meetings(
+    portee_lue = _portee_lecture(request, view_scope)
+    reunions = library.list_meetings(
         q=q or None,
         sort=sort,
         order=order,
         language=language or None,
         diarized=diarized,
         profiled=profiled,
-        project_id=_portee_lecture(request, view_scope),
+        project_id=portee_lue,
     )
+    return marques_reunions.enrichir(reunions, ecriture=isinstance(portee_lue, frozenset))
 
 
 @app.get("/api/meetings/{meeting_id}")
 def read_meeting(request: Request, meeting_id: str, view_scope: str) -> dict:
-    return _reunion_de_la_portee(meeting_id, _portee_lecture(request, view_scope))
+    portee_lue = _portee_lecture(request, view_scope)
+    reunion = _reunion_de_la_portee(meeting_id, portee_lue)
+    return {**reunion, **relance_voix.etat_reunion(reunion, ecriture=isinstance(portee_lue, frozenset),
+                                                resoudre=library.transcript_path)}
 
 
 def _mode_du_modele(modele: Optional[str]) -> Optional[str]:
@@ -2114,17 +2509,16 @@ class ReportBody(BaseModel):
 
 def _controles_compte_rendu(request: Request, name: str, view_scope: str,
                             opts: ReportBody) -> tuple[str, dict]:
-    """Les contrôles COMMUNS aux deux routes de génération, dans l'ordre : `(fournisseur, transcript)`.
+    """Contrôles préalables au traitement, avec retour `(fournisseur, transcript)`.
 
     Tout passe AVANT la réservation du créneau lourd et avant tout appel au modèle : un refus est une
     erreur HTTP et ne crée rien. Le garde de portée précède la lecture : cette route lit le transcript
     ENTIER et peut l'expédier à un LLM **cloud** ; vérifier après coup laisserait le texte sortir.
     """
-    # AVANT le `try` : `FournisseurInconnu` hérite de `ValueError`, et un `except ValueError` plus bas le
-    # transformerait en **404** — « transcript introuvable » pour un fournisseur mal orthographié. Et avant
-    # le garde de portée : cette validation est PURE (aucune lecture, aucun appel réseau), elle ne
-    # divulgue donc rien sur l'existence du document.
-    fournisseur = _fournisseur_valide(opts.llm_provider)
+    # La validation du fournisseur précède le garde de portée. Elle ne lit aucun document
+    # et n'effectue aucun appel réseau, donc elle ne divulgue pas son existence.
+    brut = (opts.llm_provider or "").strip()
+    fournisseur = "ovh" if brut == "ovh" else _fournisseur_valide(brut)
     _require_document_scope(name, _portee(request, view_scope))
     from core.experimental import chunking
     item = library.get_transcript(name)
@@ -2140,88 +2534,94 @@ def _controles_compte_rendu(request: Request, name: str, view_scope: str,
     return fournisseur, item or {}
 
 
-@app.post("/api/transcript/{name}/report")
-def make_report(request: Request, name: str, view_scope: str, body: Optional[ReportBody] = None) -> dict:
-    """Génère un compte-rendu structuré du transcript et le sauvegarde (biblio).
-
-    Synchrone : la réponse porte le compte rendu. Pour le suivre dans la vue des traitements, voir
-    `POST …/report/jobs`.
-    """
-    from core import report
-    from core.experimental import chunking
-    from core.experimental.pipeline import ExtractionVide
-    opts = body or ReportBody()
-    fournisseur, _item = _controles_compte_rendu(request, name, view_scope, opts)
-    try:
-        # Le Map-Reduce d'un CR est un travail LOURD : sans réservation il
-        # tournait en concurrence d'une transcription, les deux se disputant la
-        # RAM unifiée.
-        # `wait=0` : chemin INTERACTIF, on refuse tout de suite plutôt que de
-        # faire patienter sans signal (la transcription, elle, attend son tour).
-        with resources.heavy(wait=0, label="compte rendu"):
-            # Seam UNIQUE : route locale → CR riche, cloud → CR hérité (inchangé).
-            # L'utilisateur ne choisit pas de mode ; la route découle du moteur.
-            return report.generate_report(
-                name,
-                provider=fournisseur,
-                mistral_api_key=(opts.mistral_api_key or None),
-            )
-    except chunking.TranscriptNonCitable as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except ExtractionVide as exc:
-        # Le travail a tourné et n'a rien retenu : 422, avec la cause et les comptes.
-        raise HTTPException(422, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(404, str(exc))
-    except resources.ResourcesBusy as exc:
-        # 429 comme pour les jobs : la machine ne traite qu'une tâche
-        # lourde à la fois, et un refus explicite vaut mieux qu'une
-        # attente inexpliquée de plusieurs minutes.
-        raise HTTPException(429, str(exc))
-    except llm.LLMError as exc:
-        raise HTTPException(503, f"Génération indisponible : {exc}")
-
-
 @app.post("/api/transcript/{name}/report/jobs")
 def lancer_compte_rendu(request: Request, name: str, view_scope: str,
                         body: Optional[ReportBody] = None) -> dict:
     """Régénère un compte rendu comme un TRAITEMENT : suivi dans la vue des traitements et l'indicateur.
 
-    Mêmes contrôles que `POST …/report`, tous avant la création du traitement (un refus ne crée rien).
+    Les contrôles précèdent la création du traitement. Un refus ne crée rien.
     Le résultat s'AJOUTE aux versions existantes (`unique_path`) : aucune n'est écrasée. L'attente du
     créneau lourd est celle d'un travail de fond, et se voit (`en_attente`).
     """
-    from core import report
     opts = body or ReportBody()
     fournisseur, item = _controles_compte_rendu(request, name, view_scope, opts)
     meta = item.get("meta") or {}
     src = library.transcript_path(name)
     projet = project_store.load(src.parent) if src is not None else None
-    cle = (opts.mistral_api_key or None)   # dans la fermeture seulement : ni traitement, ni événement, ni message
+    cle = (opts.mistral_api_key or None)
+    file_service = _service_file(request)
     try:
         job = jobs.create(
             owner=portee.utilisateur(request).id, nature="compte-rendu",
             titre=library.titre_lisible(meta.get("title"), meta.get("source"), nom=name),
             projet_id=projet.id if projet else None, projet_nom=projet.name if projet else "",
-            jeton=getattr(request.state, "jeton_id", None), plan=list(GROUPES_COMPTE_RENDU))
+            jeton=getattr(request.state, "jeton_id", None), plan=list(GROUPES_COMPTE_RENDU),
+            sans_limite=file_service is not None)
     except JobsBusy as exc:
         raise HTTPException(429, str(exc))
 
+    if file_service:
+        dossier = file_service.base.racine / job.id
+        try:
+            dossier.mkdir(mode=0o700)
+            depot = Depot(
+                id=job.id, compte_id=job.owner, jeton_id=job.jeton, titre=job.titre, projet_id=job.projet_id,
+                projet_nom=job.projet_nom, plan=job.plan, cle_fournie=cle is not None, nature_exposee=job.nature,
+                options=OptionsCompteRendu(document_id=meta.get("id") or "", nom_transcript=name, fournisseur=fournisseur),
+            )
+            file_service.deposer(depot, cle)
+        finally:
+            jobs.discard(job)
+        return {"job_id": job.id}
+
     def target(cb):
-        with creneau_du_traitement(job, "compte rendu"):
-            sortie = report.generate_report(name, provider=fournisseur, mistral_api_key=cle, progress=cb)
-        resultat = {"name": sortie["name"], "genre": sortie.get("genre")}
-        if sortie.get("warnings"):
-            resultat["warnings"] = sortie["warnings"]
-        # L'identité de la réunion, pour que « Ouvrir » mène à elle (comme pour une transcription).
-        ecrit = library.transcript_path(sortie["name"])
-        nouveau, _ = library._split_frontmatter(ecrit.read_text(encoding="utf-8")) if ecrit else ({}, "")
-        for cle_meta in ("meeting_id", "project_id"):
-            if isinstance(nouveau.get(cle_meta), str) and nouveau[cle_meta]:
-                resultat[cle_meta] = nouveau[cle_meta]
-        return resultat
+        with creneau_du_traitement(job, label="compte rendu"):
+            stt.unload()
+            return traitement_calcul.generer_compte_rendu(
+                name, fournisseur, cle, cb, transcript=src, document_id=meta.get("id") or None,
+            )
 
     jobs.run(job, target)
+    return {"job_id": job.id}
+
+
+@app.post("/api/transcript/{name}/speakers/jobs")
+def lancer_relance_voix(request: Request, name: str, view_scope: str) -> dict:
+    """Dépose la séparation des voix d'un transcript dans la file durable."""
+    _require_document_scope(name, _portee(request, view_scope))
+    fichier = library.transcript_path(name)
+    if fichier is None:
+        raise HTTPException(404, "Transcript introuvable")
+    compte = portee.utilisateur(request)
+    projet = project_store.load(fichier.parent)
+    portee.projet(compte, projet.id, ecriture=True)
+    try:
+        doc = relance_voix.lire(fichier)
+        relance_voix.verifier(doc)
+    except relance_voix.RelanceVoixRefusee as exc:
+        raise RefusAvecCode(409, str(exc), code=exc.code) from None
+
+    service = _service_file(request)
+    if service is None:
+        raise HTTPException(503, "La file de traitements est indisponible.")
+    job = jobs.create(
+        owner=compte.id, nature="relance-voix", titre=library.titre_lisible(doc.meta.get("title"), doc.meta.get("source"), nom=fichier.name),
+        projet_id=projet.id, projet_nom=projet.name, plan=["locuteurs", "ecriture"], sans_limite=True,
+    )
+    try:
+        (service.base.racine / job.id).mkdir(mode=0o700)
+        service.deposer(Depot(
+            id=job.id, compte_id=compte.id, titre=job.titre, projet_id=projet.id, projet_nom=projet.name,
+            plan=job.plan, nature_exposee=job.nature,
+            options=OptionsRelanceVoix(document_id=doc.meta["id"], nom_transcript=fichier.name,
+                                       empreinte_document=doc.empreinte()),
+        ), None)
+    except sqlite3.IntegrityError:
+        (service.base.racine / job.id).rmdir()
+        raise RefusAvecCode(409, "Une relance des voix est déjà déposée pour ce transcript.",
+                            code="voices.redo.duplicate") from None
+    finally:
+        jobs.discard(job)
     return {"job_id": job.id}
 
 
@@ -2399,8 +2799,18 @@ def get_duplicates(request: Request, view_scope: str = "") -> list[dict]:
 
 # ---------- Projets ----------
 
-class ProjectBody(BaseModel):
+class GenreProjetBody(BaseModel):
+    genre: str
+
+    @field_validator("genre")
+    @classmethod
+    def genre_valide(cls, genre: str) -> str:
+        return project_store.valider_genre(genre)
+
+
+class ProjectBody(GenreProjetBody):
     name: str
+    genre: str = project_store.GENRE_DEFAUT
 
 
 class MoveBody(BaseModel):
@@ -2417,8 +2827,10 @@ def get_projects(request: Request) -> list[dict]:
     """
     compte = portee.utilisateur(request)
     ids = portee.tous_mes_projets(compte)
+    genres = {projet.id: projet.genre for _dossier, projet in project_store.all_projects(library.OUTPUT_DIR)
+              if projet.id in ids}
     return [
-        p for p in library.projects()
+        {**p, "genre": genres.get(p["id"])} for p in library.projects()
         if p["id"] in ids or (p["id"] is None and compte.admin)
     ]
 
@@ -2445,7 +2857,7 @@ def create_project(request: Request, body: ProjectBody) -> dict:
     try:
         library.project_dir(name)  # refuse un nom qui sortirait de output/
         _d, project = project_store.create_owned(
-            library.OUTPUT_DIR, name=name, owner=compte.identifiant,
+            library.OUTPUT_DIR, name=name, owner=compte.identifiant, genre=body.genre,
         )
     except project_store.ProjectManifestError as exc:
         # Seul « nom indisponible » (les deux dossiers possibles sont occupés) est un refus que la personne peut corriger.
@@ -2454,8 +2866,21 @@ def create_project(request: Request, body: ProjectBody) -> dict:
         raise RefusAvecCode(400, str(exc), code="project.name.invalid")
     return {
         "id": project.id, "project": project.name, "name": project.name,
-        "kind": project.kind, "owner": project.owner, "count": 0,
+        "kind": project.kind, "owner": project.owner, "genre": project.genre, "count": 0,
     }
+
+
+@app.patch("/api/projects/{project_id}")
+def modifier_genre_projet(request: Request, project_id: str, body: GenreProjetBody) -> dict:
+    compte = portee.utilisateur(request)
+    directory, project = portee.projet(compte, project_id)
+    if not project_store.meme_compte(project.owner, compte.identifiant):
+        raise HTTPException(404, "Projet introuvable")
+    try:
+        project = project_store.fixer_genre(directory, project, body.genre)
+    except project_store.ProjectManifestError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"id": project.id, "genre": project.genre}
 
 
 # ---------- Partages v1 ----------
@@ -2467,17 +2892,17 @@ class NouveauPartage(BaseModel):
 
 
 def _decrire_partage(partage: dict) -> dict:
-    """Le partage et le nom de sa cible : le projet, ou le titre de la réunion."""
+    """Le partage et le nom de sa cible, avec le type pour un projet."""
     if partage["type"] == "projet":
-        nom = next((p.name for _d, p in project_store.all_projects(library.OUTPUT_DIR)
-                    if p.id == partage["cible"]), None)
-    else:
-        try:
-            reunion = library.reunion_dans_la_portee(
-                partage["cible"], frozenset(portee.projets_de(partage["proprietaire"])))
-        except library.ReunionAmbigue:
-            reunion = None
-        nom = reunion.get("title") if reunion else None
+        projet = next((p for _d, p in project_store.all_projects(library.OUTPUT_DIR)
+                       if p.id == partage["cible"]), None)
+        return {**partage, "nom": projet.name if projet else None, "genre": projet.genre if projet else None}
+    try:
+        reunion = library.reunion_dans_la_portee(
+            partage["cible"], frozenset(portee.projets_de(partage["proprietaire"])))
+    except library.ReunionAmbigue:
+        reunion = None
+    nom = reunion.get("title") if reunion else None
     return {**partage, "nom": nom}
 
 

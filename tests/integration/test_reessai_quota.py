@@ -352,14 +352,58 @@ def _fonctions_de_api_main(nom: str) -> list[str]:
             if isinstance(n, ast.FunctionDef) and n.name == nom]
 
 
-def test_la_transcription_ouvre_le_contexte_autour_du_profilage_et_du_compte_rendu() -> None:
-    """Le profilage de la transcription appelle le fournisseur (écran Transcrire, le seul qui affiche la pause) : le contexte est
-    ouvert UNE fois autour de `pipeline.run`, donc autour du profilage et du compte rendu automatique."""
+def test_la_transcription_ouvre_le_contexte_autour_du_profilage(quota, dormeur, monkeypatch, tmp_path) -> None:
+    """Le chemin direct délègue. Un seul contexte couvre le pipeline et son repli, avec sa progression enveloppée."""
+    from api import traitement_calcul
+    from api.file_attente import Depot, OptionsTranscription
+    from core.stt_mistral import _refus_lisible
+
     corps = _fonctions_de_api_main("target_locked")
     assert len(corps) == 1
-    assert "attente_quota.suivre(cb)" in corps[0]
-    assert "pipeline.run(" in corps[0]
-    assert "progress=progression," in corps[0], "la progression ENVELOPPÉE est celle que reçoit le traitement"
+    assert "traitement_calcul.transcrire(" in corps[0]
+    assert "pipeline.run(" not in corps[0]
+
+    depot = Depot(
+        id="000000000001", compte_id="alice", titre="Réunion",
+        plan=["transcription", "profil", "ecriture"],
+        options=OptionsTranscription(
+            fichier="reunion.wav", moteur="mistral", moteur_implicite=True, fournisseur="openrouter",
+            diariser=False, profiler=True, horodatages=True, sensibilite="standard",
+        ),
+    )
+    monkeypatch.setattr(traitement_calcul.auth, "services_du_compte", lambda _id: {"transcription": "mistral"})
+    monkeypatch.setattr(traitement_calcul.services_compte.config, "MISTRAL_API_KEY", "cle-fictive-du-serveur")
+    contextes, moteurs, etapes = [], [], []
+
+    def progression(fraction, message):
+        etapes.append((fraction, message.code))
+
+    def calculer(source, *, engine_name, progress, profile_on, **_options):
+        contexte = quota._courante.get()
+        assert contexte is not None, "Aucun contexte de quota actif dans le calcul"
+        contextes.append(contexte)
+        moteurs.append(engine_name)
+        assert progress is not progression
+        assert profile_on
+        progress(0.1, messages.audio_pret())
+        assert quota.attendre_avant_reessai(1)
+        if engine_name == "mistral":
+            raise _refus_lisible(402, "allocation fictive épuisée")
+        return source.with_suffix(".md"), "Transcription fictive."
+
+    monkeypatch.setattr(traitement_calcul.pipeline, "run", calculer)
+    monkeypatch.setattr(traitement_calcul, "resultat_transcription",
+                        lambda _depot, _sortie, _contenu, _publier: {})
+    resultat = traitement_calcul.transcrire(depot, tmp_path / "reunion.wav", tmp_path, None,
+                                            progression, lambda _evenement: None)
+    assert moteurs == ["mistral", "whisper"]
+    assert contextes[0] is contextes[1]
+    audio_pret = (0.1, messages.audio_pret().code)
+    pause = (0.1, messages.pause_quota_fournisseur(1).code)
+    assert etapes == [audio_pret, pause, audio_pret] * 2
+    assert dormeur.durees == [1, 1]
+    assert quota._courante.get() is None
+    assert resultat["repli_mistral"] is True
 
 
 # ---------- Le message dit dans la progression ----------
@@ -374,39 +418,35 @@ def test_le_message_de_pause_a_son_code_ses_parametres_et_ses_deux_langues() -> 
     assert catalogue.count("{delay_s} s") >= 2
 
 
-def test_make_local_report_dit_l_attente_dans_la_progression_sans_reculer_la_barre(monkeypatch, tmp_path, isolated_stores,
-                                                                                  nomme, quota, dormeur) -> None:
-    from core import report as report_mod
+def test_le_rapport_structure_dit_l_attente_sans_reculer_la_barre(
+    monkeypatch, tmp_path, isolated_stores, nomme, quota, dormeur,
+) -> None:
+    from core import compte_rendu, report as report_mod
     from core.experimental import app_report
-    from tests.unit.test_cr_fiabilite import _meta, _rendu, _sortie
+    from tests.compte_rendu.donnees import reponse_structuree
+    from tests.unit.test_cr_fiabilite import _meta, _rendu
+
     source = tmp_path / "essai.md"
     source.write_text("---\ntitle: Essai\n---\n\n" + _rendu(diarise=False, horodatage=True), encoding="utf-8")
     item = {"meta": _meta(), "body": source.read_text(encoding="utf-8")}
-    sortie = _sortie({"g1": "T1"}, [{"theme": "T1", "label": "Prix", "unit_count": 1,
-                                      "sentences": [{"text": "Prix fixé.", "support": ["g1"]}]}])
-    sortie["diag"]["totals"].update(kept_sentences=1)
-    suite = Suite(RA(5), OK)
+    schema = compte_rendu.schema_json(compte_rendu.charger_gabarit("generique"))
+    suite = Suite(RA(5), OK, contenu=json.dumps(reponse_structuree(schema)))
     _pret(monkeypatch, nomme, suite)
-
-    def _etapes(*a, progress=None, **k):
-        progress(0.37, messages.compte_rendu_extraction())
-        llm.chat("s", "u", provider="openrouter", envoi=None)
-        return sortie
     monkeypatch.setattr(app_report.library, "get_transcript", lambda name: item)
     monkeypatch.setattr(app_report.library, "transcript_path", lambda name: source)
     monkeypatch.setattr(app_report.library, "sync_file", lambda path: None)
     monkeypatch.setattr(app_report.semantic, "index_name", lambda name: 0)
-    monkeypatch.setattr(app_report._pipeline, "run_stages", _etapes)
-    monkeypatch.setattr(report_mod, "classify_genre", lambda *a, **k: "projet")
     evenements: list = []
 
-    app_report.make_local_report("essai.md", provider="openrouter", progress=lambda f, m: evenements.append((f, m)))
+    report_mod.generate_report(source.name, provider="openrouter", progress=lambda f, m: evenements.append((f, m)))
 
     codes = [(f, getattr(m, "code", None)) for f, m in evenements]
-    assert codes[:3] == [(0.37, "step.report.extract"), (0.37, "step.provider.quota.pause"), (0.37, "step.report.extract")], codes
+    assert codes == [(0.05, "step.report.extract"), (0.15, "step.report.organize"), (0.2, "step.report.write"),
+                     (0.2, "step.provider.quota.pause"), (0.2, "step.report.write")]
     pause = next(m for f, m in evenements if getattr(m, "code", None) == "step.provider.quota.pause")
     assert pause.params == {"delay_s": 5}
     assert dormeur.durees == [5]
+    assert len(suite.requetes) == 2
 
 
 def test_la_relance_des_faits_ouvre_aussi_le_contexte_d_attente() -> None:

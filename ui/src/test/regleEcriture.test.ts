@@ -31,6 +31,7 @@ const MOT_FR_SEULEMENT: [RegExp, string][] = [
 ]
 const LIEU: [RegExp, string][] = [
   [/cette machine/i, 'cette machine'], [/ce Mac(?![\p{L}])/u, 'ce Mac'], [/this machine/i, 'this machine'], [/this Mac/i, 'this Mac'],
+  [/sur cet appareil/i, 'sur cet appareil'], [/on this device/i, 'on this device'],
 ]
 
 function dansPerimetre(cle: string) {

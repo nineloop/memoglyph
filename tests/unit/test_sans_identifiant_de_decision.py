@@ -1,3 +1,5 @@
+# Le nouveau PNG de la bibliothèque ne contient plus l’occurrence fortuite du motif.
+# L’exception périmée est retirée. Le contrôle continue de s’appliquer à toutes les images.
 """Aucun identifiant de décision dans les fichiers suivis : la raison technique seulement.
 
 Un commentaire, une docstring ou un document dit *quoi* et *pourquoi technique* ;
@@ -23,7 +25,6 @@ MOTIF = re.compile(("D" + "-" + r"\d{3}").encode())
 LISTE_FERMEE: dict[str, tuple[int, str]] = {
     # Des OCTETS d'image compressée, pas un texte : le motif y apparaît par hasard. Si l'image est reprise,
     # l'entrée se retire ou se recompte (le second test de ce fichier le dit).
-    "docs/assets/screenshots/library.png": (1, "octets compressés d'une image : correspondance fortuite du motif, sans texte"),
 }
 
 

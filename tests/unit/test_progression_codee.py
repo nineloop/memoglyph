@@ -117,7 +117,7 @@ def test_toute_la_sequence_d_un_traitement_porte_un_code(monkeypatch, tmp_path) 
     pipeline.run(
         source,
         progress=lambda f, m: recus.append((f, m)),
-        diarize_on=False, profile_on=False, report_on=False,
+        diarize_on=False, profile_on=False,
         output_dir=tmp_path / "corpus",
     )
 

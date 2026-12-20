@@ -80,8 +80,8 @@ def test_un_fournisseur_LLM_ETEINT_ne_fait_pas_perdre_la_transcription(
     """LE cas destructeur, coupé là où la réalité coupe.
 
     `profiling.profile` interroge `llm.is_available` et lève si le fournisseur
-    ne répond pas. Avant ce lot, cette exception traversait `pipeline.run` : le
-    texte transcrit, la diarisation et les empreintes étaient perdus avec elle.
+    ne répond pas. Le pipeline doit conserver le texte transcrit, la
+    diarisation et les empreintes malgré cette exception.
     """
     from core import llm, profiling
 
@@ -92,7 +92,7 @@ def test_un_fournisseur_LLM_ETEINT_ne_fait_pas_perdre_la_transcription(
 
     chemin, contenu = pipeline.run(
         source, engine_name="whisper", llm_provider="mlx", profile_on=True,
-        report_on=False, output_dir=sortie, timestamps=True)
+        output_dir=sortie, timestamps=True)
 
     assert chemin.exists(), "le document n'a pas été écrit"
     assert "bonjour tout le monde" in contenu, "le texte transcrit est perdu"
@@ -116,7 +116,7 @@ def test_un_profilage_REUSSI_ne_laisse_aucune_trace_d_echec(monkeypatch, tmp_pat
 
     _, contenu = pipeline.run(
         source, engine_name="whisper", llm_provider="mlx", profile_on=True,
-        report_on=False, output_dir=sortie, timestamps=True)
+        output_dir=sortie, timestamps=True)
 
     fm = _front_matter(contenu)
     assert fm["profiled"] is True
@@ -130,7 +130,7 @@ def test_un_profilage_NON_DEMANDE_ne_laisse_aucune_trace_d_echec(
 
     _, contenu = pipeline.run(
         source, engine_name="whisper", llm_provider="mlx", profile_on=False,
-        report_on=False, output_dir=sortie, timestamps=True)
+        output_dir=sortie, timestamps=True)
 
     fm = _front_matter(contenu)
     assert fm["profiled"] is False
@@ -153,57 +153,10 @@ def test_l_echec_de_profilage_est_ANNONCE_par_un_code_de_message(
     codes: list[str] = []
     pipeline.run(
         source, engine_name="whisper", llm_provider="mlx", profile_on=True,
-        report_on=False, output_dir=sortie, timestamps=True,
+        output_dir=sortie, timestamps=True,
         progress=lambda p, m: codes.append(getattr(m, "code", str(m))))
 
     assert "warn.profiling.failed" in codes, codes
-
-
-def test_un_COMPTE_RENDU_qui_echoue_ne_perd_pas_non_plus_la_transcription(
-    monkeypatch, tmp_path
-) -> None:
-    """La garantie existait, elle n'était exercée par AUCUN test.
-
-    Elle repose sur un `try/except` de l'étape 6. Le retirer ne faisait rougir
-    personne — vérifié par mutation.
-    """
-    from core import profiling, report as report_mod
-
-    pipeline, source, sortie = _pipeline_bouchonne(monkeypatch, tmp_path)
-    monkeypatch.setattr(profiling, "profile", lambda *a, **k: {"speakers": {}})
-
-    def echoue(*a, **k):
-        raise RuntimeError("le moteur a rendu du JSON hors contrat")
-
-    monkeypatch.setattr(report_mod, "generate_report", echoue)
-
-    chemin, contenu = pipeline.run(
-        source, engine_name="whisper", llm_provider="mlx", profile_on=True,
-        report_on=True, output_dir=sortie, timestamps=True)
-
-    assert chemin.exists()
-    assert "bonjour tout le monde" in contenu
-
-
-def test_les_DEUX_enrichissements_peuvent_echouer_ensemble(monkeypatch, tmp_path) -> None:
-    """Le pire cas plausible sur une machine sans LLM : rien ne doit être perdu."""
-    from core import llm, report as report_mod
-
-    pipeline, source, sortie = _pipeline_bouchonne(monkeypatch, tmp_path)
-    monkeypatch.setattr(llm, "is_available", lambda **k: False)
-
-    def echoue(*a, **k):
-        raise RuntimeError("indisponible")
-
-    monkeypatch.setattr(report_mod, "generate_report", echoue)
-
-    chemin, contenu = pipeline.run(
-        source, engine_name="whisper", llm_provider="mlx", profile_on=True,
-        report_on=True, output_dir=sortie, timestamps=True)
-
-    assert chemin.exists()
-    assert "bonjour tout le monde" in contenu
-    assert "profiling_error" in _front_matter(contenu)
 
 
 # ---------------------------------------------------------------------------
@@ -238,7 +191,7 @@ def test_une_DIARISATION_qui_echoue_ne_perd_pas_la_transcription(
 
     chemin, contenu = pipeline.run(
         source, engine_name="whisper", llm_provider="mlx", diarize_on=True,
-        profile_on=False, report_on=False, output_dir=sortie, timestamps=True)
+        profile_on=False, output_dir=sortie, timestamps=True)
 
     assert chemin.exists(), "le document n'a pas été écrit"
     assert "bonjour tout le monde" in contenu, "le texte transcrit est perdu"
@@ -260,7 +213,7 @@ def test_l_echec_de_diarisation_est_ANNONCE_par_un_code_de_message(
     codes: list[str] = []
     pipeline.run(
         source, engine_name="whisper", llm_provider="mlx", diarize_on=True,
-        profile_on=False, report_on=False, output_dir=sortie, timestamps=True,
+        profile_on=False, output_dir=sortie, timestamps=True,
         progress=lambda p, m: codes.append(getattr(m, "code", str(m))))
 
     assert "warn.diarization.failed" in codes, codes
@@ -275,7 +228,7 @@ def test_une_diarisation_NON_DEMANDEE_ne_laisse_aucune_trace(
 
     _, contenu = pipeline.run(
         source, engine_name="whisper", llm_provider="mlx", diarize_on=False,
-        profile_on=False, report_on=False, output_dir=sortie, timestamps=True)
+        profile_on=False, output_dir=sortie, timestamps=True)
 
     assert "diarization_error" not in _front_matter(contenu)
 
@@ -307,7 +260,7 @@ def test_le_transcript_est_sur_le_disque_AVANT_la_diarisation(
 
     pipeline.run(
         source, engine_name="whisper", llm_provider="mlx", diarize_on=True,
-        profile_on=False, report_on=False, output_dir=sortie, timestamps=True)
+        profile_on=False, output_dir=sortie, timestamps=True)
 
     assert vus.get("mds"), "aucun .md sur le disque au moment de la diarisation"
     assert any("bonjour tout le monde" in c for c in vus["mds"]), (
@@ -335,7 +288,7 @@ def test_un_crash_DUR_apres_STT_ne_perd_pas_le_transcript(
     with pytest.raises(SystemExit):
         pipeline.run(
             source, engine_name="whisper", llm_provider="mlx", profile_on=True,
-            report_on=False, output_dir=sortie, timestamps=True)
+            output_dir=sortie, timestamps=True)
 
     mds = list(sortie.glob("*.md"))
     assert mds, "le transcript a été perdu par le crash — écriture précoce absente"
@@ -356,7 +309,7 @@ def test_ecriture_precoce_puis_enrichie_ne_fait_PAS_de_doublon(
 
     chemin, contenu = pipeline.run(
         source, engine_name="whisper", llm_provider="mlx", profile_on=False,
-        report_on=False, output_dir=sortie, timestamps=True)
+        output_dir=sortie, timestamps=True)
 
     mds = list(sortie.glob("*.md"))
     assert len(mds) == 1, f"attendu un seul .md, trouvé {[p.name for p in mds]}"

@@ -122,6 +122,25 @@ def test_refus_pendant_que_memoglyph_tourne(racine, tmp_path_factory) -> None:
         assert outil.sauvegarder(racine, vers, forcer=True).is_dir(), "--forcer passe outre"
 
 
+def test_la_sauvegarde_restaure_ensemble_la_file_et_ses_fichiers(racine, tmp_path_factory) -> None:
+    source = racine / "traitements" / "000000000001" / "source" / "réunion.wav"
+    source.parent.mkdir(parents=True)
+    source.write_bytes("son gardé".encode())
+    with sqlite3.connect(racine / "file.sqlite") as base:
+        base.execute("PRAGMA journal_mode=WAL")
+        base.execute("CREATE TABLE traitements (etat TEXT, fichier TEXT)")
+        base.execute("INSERT INTO traitements VALUES ('annule', ?)", (str(source.relative_to(racine)),))
+        base.commit()
+        sauvegarde = outil.sauvegarder(racine, tmp_path_factory.mktemp("sauvegardes"), maintenant=QUAND)
+    destination = tmp_path_factory.mktemp("installation")
+    _pile_arretee(destination)
+    assert {"traitements", "file.sqlite"} <= set(outil.restaurer(sauvegarde, destination))
+    with sqlite3.connect(destination / "file.sqlite") as base:
+        etat, relatif = base.execute("SELECT etat, fichier FROM traitements").fetchone()
+    assert etat == "annule"
+    assert (destination / relatif).read_bytes() == "son gardé".encode()
+
+
 def test_la_restauration_refuse_une_racine_occupee_et_ne_supprime_rien(racine, tmp_path_factory) -> None:
     (racine / "auth.db").write_bytes(b"")
     sqlite3.connect(racine / "auth.db").close()

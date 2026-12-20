@@ -16,6 +16,14 @@ function jourDe(valeur: string): Date | null {
   return existe ? date : null
 }
 
+export function debutSemaineLocale(aujourdhui: Date): string {
+  const lundi = new Date(aujourdhui)
+  lundi.setDate(lundi.getDate() - (lundi.getDay() + 6) % 7)
+  const mois = String(lundi.getMonth() + 1).padStart(2, '0')
+  const jour = String(lundi.getDate()).padStart(2, '0')
+  return `${lundi.getFullYear()}-${mois}-${jour}`
+}
+
 /** Français : `13/10/2026` ; anglais : `13 Oct 2026`. */
 function optionsDuJour(lang: Lang): Intl.DateTimeFormatOptions {
   return lang === 'fr'
@@ -27,6 +35,19 @@ function optionsDuJour(lang: Lang): Intl.DateTimeFormatOptions {
 export function formaterJour(valeur: string, lang: Lang): string | null {
   const jour = jourDe(valeur)
   return jour ? new Intl.DateTimeFormat(LOCALE[lang], { ...optionsDuJour(lang), timeZone: 'UTC' }).format(jour) : null
+}
+
+export function partiesDuJour(valeur: string, lang: Lang): { jour: string; mois: string; annee: number } | null {
+  const date = jourDe(valeur)
+  if (!date) return null
+  const parties = new Intl.DateTimeFormat(LOCALE[lang], {
+    day: 'numeric', month: 'short', timeZone: 'UTC',
+  }).formatToParts(date)
+  return {
+    jour: parties.find((partie) => partie.type === 'day')?.value ?? '',
+    mois: parties.find((partie) => partie.type === 'month')?.value ?? '',
+    annee: date.getUTCFullYear(),
+  }
 }
 
 /**

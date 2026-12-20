@@ -1,8 +1,8 @@
 """Régénérer un compte rendu comme un traitement.
 
-`POST /api/transcript/{name}/report/jobs` fait ce que `POST …/report` fait, avec les mêmes contrôles AVANT
-toute création, mais en traitement suivi (vue des traitements, indicateur). La chaîne de génération est la
-vraie (versions, front matter, indexation) ; seule l'étape qui appelle le modèle est remplacée.
+`POST /api/transcript/{name}/report/jobs` vérifie les conditions de rédaction avant de créer le traitement.
+La chaîne de génération est la vraie (versions, front matter, indexation) ; seule l'étape qui appelle le
+modèle est remplacée.
 """
 from __future__ import annotations
 
@@ -13,12 +13,13 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from api import auth
+from api import auth, file_processus, traitement_enfant
 from api import main as api_main
+from api.file_attente import FileAttente
 from api.jobs import JobManager
-from core import docid, library, messages, projects, resources, sensitivity
+from core import compte_rendu, config, docid, library, llm, projects, report, resources, sensitivity
 from core.experimental import app_report
-from tests.unit.test_cr_rubriques import _sortie
+from tests.compte_rendu.donnees import reponse_structuree
 
 pytestmark = [pytest.mark.integration, pytest.mark.sans_session]
 
@@ -45,29 +46,29 @@ def connecte(identifiant: str) -> TestClient:
 
 
 class Modele:
-    """Remplace l'appel au modèle : émet les vrais codes d'étape, peut attendre, compte les appels."""
+    """Fige le genre, peut suspendre le traitement pendant sa préparation et compte les générations."""
 
     def __init__(self) -> None:
         self.appels: list[dict] = []
         self.libere = threading.Event()
         self.libere.set()
 
-    def __call__(self, name, item, **options):
-        self.appels.append({"name": name, "provider": options.get("provider")})
-        progress = options.get("progress") or (lambda *_: None)
-        progress(0.05, messages.compte_rendu_extraction())
+    def classer(self, *_a, **_k):
         assert self.libere.wait(10), "modèle jamais libéré"
-        progress(0.5, messages.compte_rendu_organisation())
-        progress(0.9, messages.compte_rendu_redaction())
-        return _sortie()
+        return "projet"
+
+    def __call__(self, _systeme, _transcript, *, provider, schema, **options):
+        self.appels.append({"provider": provider})
+        reponse = reponse_structuree(schema)
+        assert reponse is not None
+        return reponse
 
 
 @pytest.fixture
 def modele(comptes, monkeypatch) -> Modele:
     faux = Modele()
-    monkeypatch.setattr(app_report._pipeline, "run_stages", faux)
-    from core import report
-    monkeypatch.setattr(report, "classify_genre", lambda *a, **k: "projet")
+    monkeypatch.setattr(llm, "chat_json", faux)
+    monkeypatch.setattr(report, "classify_genre", faux.classer)
     monkeypatch.setattr(app_report.semantic, "index_name", lambda name: 0)
     return faux
 
@@ -96,6 +97,121 @@ def attendre(client: TestClient, job_id: str) -> dict:
             return etat
         time.sleep(0.005)
     raise AssertionError("traitement sans fin")
+
+
+def resultat_compte_rendu(client: TestClient, reponse) -> dict:
+    assert reponse.status_code == 200, reponse.text
+    etat = attendre(client, reponse.json()["job_id"])
+    assert etat["status"] == "done", etat
+    return etat["result"]
+
+
+def test_a_failed_report_leaves_a_durable_reserve_in_the_transcript(comptes, monkeypatch) -> None:
+    alice = connecte("alice")
+    nom = reunion(comptes, "alice")
+    corps = library.get_transcript(nom)["body"]
+
+    def echec(*_args, **_kwargs):
+        raise RuntimeError("Le service LLM (mlx) n'est pas disponible.\n  détail")
+
+    monkeypatch.setattr(report, "generate_report", echec)
+    assert attendre(alice, lancer(alice, nom).json()["job_id"])["status"] == "error"
+    document = library.get_transcript(nom)
+    assert document["body"] == corps
+    assert document["meta"]["report_error"] == "Le service LLM (mlx) n'est pas disponible. détail"
+
+
+# Le calcul de contexte reste borné et son code doit être gardé dans le transcript.
+# Le cas synchrone et son statut HTTP disparaissent, le traitement reste soumis aux mêmes contrôles.
+def test_contexte_depasse_apres_compactage_sur_le_traitement(comptes, modele, monkeypatch):
+    alice = connecte("alice")
+    nom = reunion(comptes, "alice")
+    monkeypatch.setattr(config, "INKLING_NUM_CTX", 9_000)  # le compte rendu local écrit avec Inkling
+    comptages = []
+
+    def compter(*_args, **_kwargs):
+        comptages.append(True)
+        return 489
+
+    monkeypatch.setattr(llm, "compter_invite_json", compter)
+    reponse = lancer(alice, nom)
+    assert reponse.status_code == 200, reponse.text
+    etat = attendre(alice, reponse.json()["job_id"])
+    assert etat["status"] == "error" and etat["error_code"] == "step.error.contextExceeded"
+    assert library.get_transcript(nom)["meta"]["report_error"] == etat["error_code"]
+    assert len(comptages) == 2 and modele.appels == []
+    assert [f.name for f in comptes.rglob("*.md")] == [nom]
+
+
+# Les sorties invalides et tronquées portent le même code dans l’état du traitement.
+# Le code d’erreur du traitement remplace le 502 de la route retirée.
+@pytest.mark.parametrize("erreur", [compte_rendu.SortieInvalide, compte_rendu.SortieTronquee])
+def test_le_traitement_signale_une_sortie_inexploitable(comptes, monkeypatch, erreur):
+    alice = connecte("alice")
+    nom = reunion(comptes, "alice")
+
+    def echec(*_args, **_kwargs):
+        raise erreur("Diagnostic interne du modèle")
+
+    monkeypatch.setattr(report, "generate_report", echec)
+    reponse = lancer(alice, nom)
+    assert reponse.status_code == 200, reponse.text
+    etat = attendre(alice, reponse.json()["job_id"])
+    assert etat["status"] == "error"
+    assert etat["error_code"] == "step.error.malformedOutput"
+
+
+# La réserve conserve le diagnostic d’une erreur de sortie encore produite.
+# ExtractionVide est retirée, mais le mécanisme de réserve est toujours utilisé.
+def test_une_sortie_invalide_inscrit_son_diagnostic_dans_la_reserve(comptes, monkeypatch) -> None:
+    alice = connecte("alice")
+    nom = reunion(comptes, "alice")
+
+    def echec(*_args, **_kwargs):
+        raise compte_rendu.SortieInvalide("Structure invalide.\n Section manquante.")
+
+    monkeypatch.setattr(report, "generate_report", echec)
+    assert attendre(alice, lancer(alice, nom).json()["job_id"])["status"] == "error"
+    assert library.get_transcript(nom)["meta"]["report_error"] == "Structure invalide. Section manquante."
+
+
+def test_la_marque_de_compte_rendu_s_allume_puis_s_eteint(comptes, modele, monkeypatch, tmp_path) -> None:
+    nom = reunion(comptes, "alice")
+    generer = report.generate_report
+    cause = "Cause " + "x" * 400
+
+    def echec(*_args, **_kwargs):
+        raise RuntimeError("Cause\n" + "x" * 400)
+
+    def calculer(base, traitement, cle, _verrou, publier, _arret):
+        try:
+            traitement_enfant.executer(
+                FileAttente(base), traitement, cle,
+                lambda evenement: publier(file_processus.EvenementProcessus.model_validate(evenement)),
+            )
+        except RuntimeError as exc:
+            return file_processus.IssueProcessus("echec", str(exc))
+        return file_processus.IssueProcessus("termine")
+
+    def marque(client):
+        [ligne] = client.get("/api/meetings", params={"view_scope": "all"}).json()
+        return ligne["report_error"]
+
+    monkeypatch.setattr(file_processus, "executer", calculer)
+    monkeypatch.setattr(api_main, "_startup_reindex", lambda: None)
+    monkeypatch.setattr(api_main, "_startup_finops", lambda: None)
+    monkeypatch.setenv("MEMOGLYPH_USAGE_DB", str(tmp_path / "usage.db"))
+    with TestClient(api_main.app) as alice:
+        assert alice.post("/api/auth/connexion", json={
+            "identifiant": "alice", "mot_de_passe": MOT_DE_PASSE,
+        }).status_code == 200
+        assert marque(alice) is None
+        monkeypatch.setattr(report, "generate_report", echec)
+        assert attendre(alice, lancer(alice, nom).json()["job_id"])["status"] == "error"
+        assert marque(alice) == cause[:300]
+        monkeypatch.setattr(report, "generate_report", generer)
+        assert attendre(alice, lancer(alice, nom).json()["job_id"])["status"] == "done"
+        assert marque(alice) is None
 
 
 def test_la_regeneration_est_un_traitement_de_nature_compte_rendu(comptes, modele) -> None:
@@ -131,7 +247,8 @@ def test_une_nouvelle_version_s_ajoute_sans_ecraser_et_dit_son_modele(comptes, m
         meta, _ = library._split_frontmatter((dossier / version).read_text(encoding="utf-8"))
         assert meta["type"] == "report" and meta["source_transcript"] == nom
         assert meta["model"], "le modèle servi est écrit dans le front matter"
-    assert len(modele.appels) == 2 and modele.appels[0]["provider"] == "mlx"
+    # « mlx » choisi, le compte rendu est écrit par Inkling dans le processus.
+    assert len(modele.appels) == 2 and modele.appels[0]["provider"] == "inkling"
 
 
 def test_l_etape_avance_avec_les_codes_du_compte_rendu(comptes, modele) -> None:
@@ -150,15 +267,17 @@ def test_l_etape_avance_avec_les_codes_du_compte_rendu(comptes, modele) -> None:
     assert attendre(alice, job)["status"] == "done"
 
 
-def test_la_route_synchrone_ne_change_pas(comptes, modele) -> None:
+# Vérifier que seul le dépôt de traitement reste enregistré dans le contrat HTTP.
+# La garde du succès de la route synchrone devient une vérification de son retrait.
+def test_la_route_synchrone_n_est_plus_exposee(comptes, modele) -> None:
     alice = connecte("alice")
     nom = reunion(comptes, "alice")
 
     reponse = alice.post(f"/api/transcript/{nom}/report", params={"view_scope": "all"}, json={"llm_provider": "mlx"})
 
-    assert reponse.status_code == 200
-    assert {"name", "content", "genre"} <= set(reponse.json())
-    assert alice.get("/api/jobs").json()["traitements"] == []     # pas de traitement : réponse directe
+    assert reponse.status_code == 404
+    assert alice.get("/api/jobs").json()["traitements"] == []
+    assert modele.appels == []
 
 
 def test_une_reunion_confidentielle_refuse_un_fournisseur_en_ligne_sans_rien_creer(comptes, modele) -> None:

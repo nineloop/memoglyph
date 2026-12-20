@@ -1,37 +1,9 @@
-"""Le profil que la CI installe doit suffire à COLLECTER toute la suite.
+"""Le groupe `dev` doit suffire à la collecte des tests.
 
-Panne d'origine : `tests/unit/test_empreintes_bornes.py` a été ajouté
-avec `import numpy as np` au niveau module. `numpy` est bien dans
-`[project].dependencies` — mais la CI n'installe QUE le groupe `dev`
-(`uv sync --only-group dev --locked`), où il ne figurait pas.
-
-Conséquence disproportionnée à la cause : un import raté au niveau module
-**interrompt la collecte pytest entière**. Pas un test de moins — *zéro test*.
-`collected 896 items / 1 error` puis `Interrupted`. Quinze runs consécutifs
-ont rapporté « échec » sans avoir rien exécuté, sur dix-huit heures, pendant
-que les exécutions locales restaient vertes.
-
-## Pourquoi ce test et pas `test_imports_declares.py`
-
-Ce dernier a été écrit CONTRE cette classe de défaut, et il **passait** dans
-l'environnement où numpy manquait. Il compare les imports à l'UNION de
-`[project].dependencies` et de tous les `dependency-groups` : numpy y figurait,
-donc « déclaré ». Il ne confronte jamais rien au profil RÉELLEMENT installé.
-
-C'est le motif d'AGENTS.md — un contrôle peut passer en regardant ailleurs — et
-il visait pourtant le bon sujet. La bonne question n'était pas « est-ce
-déclaré quelque part ? » mais « est-ce installé là où ça tourne ? ».
-
-## Portée délibérément étroite
-
-Seuls les imports de **niveau module** comptent : eux seuls s'exécutent à la
-collecte. Un import dans une fonction, ou gardé par `importorskip`, fait au
-pire échouer SON test — la CI le dit alors clairement, test par test. C'est la
-cécité totale qu'on interdit ici, pas l'échec.
-
-Corollaire souvent ignoré : les marqueurs ne protègent pas. `-m "not ml"`
-DÉSÉLECTIONNE après la collecte ; un fichier marqué `ml` est importé quand
-même. Un module-level `import torch` dans `tests/ml/` casserait tout.
+Un import de niveau module manquant interrompt la collecte. Le contrôle
+compare ces imports aux dépendances installées par `uv sync --only-group dev
+--locked`. Les marqueurs pytest filtrent les tests après la collecte, donc
+les imports de niveau module des tests ML doivent aussi être disponibles.
 """
 
 from __future__ import annotations
@@ -49,22 +21,8 @@ RACINE = Path(__file__).parents[2]
 # Ce que la CI installe : `.github/workflows/tests.yml` → `--only-group dev`.
 GROUPE_CI = "dev"
 
-# Ce que le contrôle BALAIE — et c'était son trou.
-#
-# Mesuré : les deux boucles faisaient `RACINE.glob("tests/**/*.py")`.
-# `core/` et `api/` n'étaient JAMAIS regardés. Or la panne de collecte ne tient
-# pas au dossier : elle tient à ce qu'un import de niveau module RATÉ
-# interrompt la collecte entière. Un `import torch` posé au niveau module dans
-# `core/embed.py` casse la collecte exactement pareil — la suite importe
-# `core` partout, à commencer par `tests/conftest.py` — et le garde né de cette
-# panne ne l'aurait pas vu.
-# `run_ml_tests.py` vit à la RACINE,
-# donc aucun des trois motifs de dossier ne l'attrapait — et
-# `tests/unit/test_ml_runner.py` l'importe AU NIVEAU MODULE. Ses imports
-# s'exécutent donc pendant la collecte CI, à l'endroit exact où un import
-# manquant interrompt tout, sans qu'aucune garde ne les confronte au groupe
-# `dev`. C'est le trou que cette garde existe pour fermer, laissé ouvert dans
-# son propre balayage.
+# La collecte charge aussi les modules du produit depuis les tests et
+# `run_ml_tests.py` via `tests/unit/test_ml_runner.py`.
 MOTIFS_SURVEILLES = (
     "tests/**/*.py", "core/**/*.py", "api/**/*.py", "run_ml_tests.py",
 )
@@ -72,19 +30,9 @@ MOTIFS_SURVEILLES = (
 # Modules du dépôt lui-même, jamais des dépendances.
 LOCAUX = {"core", "api", "tests", "tools", "emplacement", "run_ml_tests", "conftest"}
 
-# Module QUALIFIÉ -> nom de distribution. La clé garde ses points, et la
-# résolution prend le PRÉFIXE LE PLUS LONG.
-#
-# La version précédente réduisait l'import à son premier segment : un
-# `from pyannote.audio import Pipeline` devenait « pyannote », traduit en
-# `pyannote.core`, présent dans `dev` — donc accepté. Or `pyannote.audio` n'est
-# PAS installé en CI. Reproduit avant correction : le garde annonçait
-# « 3 passed » pendant que la CI retombait à ZÉRO test, la panne exacte qu'il
-# existe pour empêcher.
-#
-# `pyannote` est un espace de noms partagé par deux distributions dont une
-# seule est légère. Confondre les deux, c'est confondre une structure de
-# données et un runtime ML de plusieurs gigaoctets.
+# Le plus long préfixe du nom qualifié détermine la distribution.
+# Les structures `pyannote.core` sont dans le groupe `dev`.
+# Le moteur ML `pyannote.audio` partage le même espace de noms et est absent de la CI.
 DISTRIBUTION = {
     "yaml": "pyyaml",
     "argon2": "argon2-cffi",
@@ -242,15 +190,10 @@ def _sonde(chemin_relatif: str, source: str):
 
 
 def test_un_import_lourd_de_NIVEAU_MODULE_dans_core_est_vu() -> None:
-    """LE cas exact : la panne de collecte déplacée dans `core/`.
+    """Un import de niveau module manquant dans `core/` interrompt la collecte.
 
-    `torch` est dans `[project].dependencies` et PAS dans le groupe `dev` —
-    la situation de `numpy` au mot près. Un `import torch` au niveau module
-    dans `core/` interrompt la collecte pytest entière en CI : zéro test
-    exécuté, dix-huit heures de vert sur rien.
-
-    Mesuré avant correction : le garde ne globait que `tests/**/*.py` et cette
-    sonde lui était INVISIBLE.
+    `torch` figure dans les dépendances du produit. Le groupe `dev` utilisé
+    en CI ne l’installe pas.
     """
     with _sonde("core/_sonde_profil_ci.py", "import torch\n"):
         manquants = _manquants(_fichiers_surveilles(), _groupe_ci())
@@ -299,10 +242,10 @@ def test_core_et_api_sont_REELLEMENT_dans_le_balayage() -> None:
 
 
 def test_deux_distributions_du_meme_espace_de_noms_ne_se_confondent_pas() -> None:
-    """`pyannote.audio` (runtime ML lourd) vs `pyannote.core` (structures).
+    """Chaque import `pyannote` est associé à sa distribution.
 
-    Une seule des deux est dans le profil CI. Les confondre laissait passer
-    l'import qui remet la collecte à zéro — vérifié avant correction.
+    La CI installe `pyannote.core` uniquement. Un import de niveau module
+    qui requiert `pyannote.audio` interrompt la collecte.
     """
     assert _distribution("pyannote.core") == "pyannote.core"
     assert _distribution("pyannote.audio") == "pyannote.audio"

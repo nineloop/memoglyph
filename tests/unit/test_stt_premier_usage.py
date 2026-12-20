@@ -83,3 +83,27 @@ def test_modele_deja_en_cache_n_annonce_aucun_telechargement(monkeypatch) -> Non
         progress=lambda p, m: codes.append(getattr(m, "code", str(m))))
 
     assert "step.model.downloading" not in codes
+
+
+def test_whisper_complet_en_cache_se_charge_depuis_son_dossier(monkeypatch, tmp_path) -> None:
+    """Avec l'identifiant du dépôt, `mlx_whisper` interrogeait le Hub à chaque chargement, modèle en cache compris.
+    Complet en cache (configuration et poids) : son dossier est passé à `mlx_whisper` ; sinon l'identifiant."""
+    _fausse_mlx_whisper(monkeypatch)
+    recus: list[str] = []
+    sys.modules["mlx_whisper"].transcribe = lambda audio, **k: (
+        recus.append(k["path_or_hf_repo"]) or {"segments": [], "text": "", "language": "fr"})
+    dossier = tmp_path / "snapshot"
+    dossier.mkdir()
+    (dossier / "config.json").write_text("{}")
+    hub = types.ModuleType("huggingface_hub")
+    hub.snapshot_download = lambda repo, local_files_only=False: str(dossier)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    monkeypatch.setattr(stt_whisper, "_modele_en_cache", lambda repo: True)
+
+    stt_whisper.WhisperEngine("mlx-community/whisper-x").transcribe(Path("x.wav"))
+    assert recus == ["mlx-community/whisper-x"]          # poids absents : le Hub décidera
+
+    (dossier / "weights.safetensors").write_bytes(b"0")
+    recus.clear()
+    stt_whisper.WhisperEngine("mlx-community/whisper-x").transcribe(Path("x.wav"))
+    assert recus == [str(dossier)]

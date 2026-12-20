@@ -56,7 +56,13 @@ ROUTES_D_AUTHENTIFICATION = frozenset({
 # objet existant : A doit rester intact (son réglage compris), et rien de A ne doit revenir.
 ROUTES_SANS_OBJET = frozenset({("POST", "/api/projects"), ("POST", "/api/jetons"),
                                ("PUT", "/api/compte/cloud-ultra"),
-                               ("PUT", "/api/compte/reglages-traitement")})
+                               ("PUT", "/api/compte/reglages-traitement"),
+                               ("PATCH", "/api/compte/reglages-traitement"), ("PATCH", "/api/compte/services")})
+
+REGLAGES_DE_A = {
+    "fournisseur": "mistral", "langue": "fr",
+    "resultats": {"compte_rendu": True, "titre_resume": True, "locuteurs": True},
+}
 
 MARQUEUR = "zorglubzephyr"            # réunions de A non partagées
 MARQUEUR_PARTAGE = "quokkapartage"     # le projet partagé avec B
@@ -123,6 +129,8 @@ def comptes(request, isolated_stores, tmp_path, monkeypatch):
     for identifiant in ("alice-zephyr", "bruno", "carole"):
         auth.creer_compte(identifiant, MOT_DE_PASSE)
     compte_a = auth.verifier_identifiants("alice-zephyr", MOT_DE_PASSE)
+    auth.regler_traitement(compte_a, REGLAGES_DE_A)
+    auth.regler_services(compte_a, transcription="mistral", assistant="mistral")
 
     # A d'abord : sur une bibliothèque vierge, A reçoit le « Non classé » de la
     # racine. B et C ont le leur dans un sous-dossier.
@@ -294,6 +302,8 @@ def _etat_de_a(a: dict) -> dict:
         "partages": partages.donnes("alice-zephyr"),
         "jetons": auth.lister_jetons(a["compte"]),
         "cloud_ultra": auth.cloud_ultra(a["compte"]),
+        "reglages_traitement": auth.reglages_traitement(a["compte"]),
+        "services": auth.services_du_compte(a["compte"].id),
     }
 
 
@@ -303,7 +313,7 @@ def _chemin(route: APIRoute, ids: dict) -> str:
         "execution_id": ids.get("execution", "x"), "archived_name": ids.get("archive", "x"),
         "identifiant": ids.get("identifiant", "x"), "kind": "semantic",
         "voice_id": ids.get("voix", "0"), "partage_id": ids.get("partage", "x"),
-        "jeton_id": ids.get("jeton", "x"),
+        "jeton_id": ids.get("jeton", "x"), "project_id": ids["projet"],
     }
     chemin = route.path
     for parametre in route.param_convertors:
@@ -322,6 +332,10 @@ def _corps(methode: str, chemin: str, ids_a: dict, cible: str) -> dict:
     """Arguments de requête valides pour la route ; `cible` = un projet ou une voix."""
     if chemin == "/api/transcribe":
         return {"files": {"file": ("a.mp3", b"a")}, "data": {"destination_project_id": ids_a["projet"]}}
+    # Une décision valide atteint la vérification du compte du job.
+    # Un corps vide donnerait 422 avant d'exercer cette vérification.
+    if chemin == "/api/jobs/{job_id}/upload-decision":
+        return {"json": {"ajouter": True}}
     if chemin == "/api/ask":
         return {"json": {"question": QUESTION, "scope": {"mode": "project", "project_id": ids_a["projet"]}}}
     if chemin == "/api/partages" and methode == "POST":
@@ -337,9 +351,20 @@ def _corps(methode: str, chemin: str, ids_a: dict, cible: str) -> dict:
     if chemin == "/api/admin/utilisateurs":
         return {"json": {"identifiant": ids_a["identifiant"], "mot_de_passe": MOT_DE_PASSE}}
     if chemin == "/api/projects":
-        return {"json": {"name": "ProjetNeufDeLInvite"}}
+        return {"json": {"name": "ProjetNeufDeLInvite", "genre": "interview"}}
+    if chemin == "/api/projects/{project_id}":
+        return {"json": {"genre": "steerco"}}
     if chemin == "/api/jetons":
         return {"json": {"nom": "JetonNeufDeLInvite"}}
+    if chemin == "/api/compte/services":
+        return {"json": {"transcription": "whisper", "assistant": "local", "compte_rendu": "mlx"}}
+    if chemin == "/api/compte/reglages-traitement":
+        if methode == "PATCH":
+            return {"json": {"langue": "en"}}
+        return {"json": {
+            "fournisseur": "mlx", "langue": "en",
+            "resultats": {"compte_rendu": False, "titre_resume": False, "locuteurs": False},
+        }}
     if chemin == "/api/auth/connexion":
         return {"json": {"identifiant": ids_a["identifiant"], "mot_de_passe": "pas le sien du tout"}}
     if chemin == "/api/auth/installation":
@@ -497,7 +522,9 @@ def test_aucune_modification_de_b_n_atteint_a(comptes) -> None:
                         methode, chemin, reponse.status_code)
                 else:
                     reponse = invite["client"].request(methode, chemin, params=params, **arguments)
-                    if not sans_a and cle not in ROUTES_SANS_OBJET:
+                    if chemin in {"/api/compte/reglages-traitement", "/api/compte/services"}:
+                        assert reponse.status_code == 200, reponse.text
+                    elif not sans_a and cle not in ROUTES_SANS_OBJET:
                         assert reponse.status_code == 404, (
                             f"{qui} {methode} {chemin} view_scope={portee} cible={cible} : "
                             f"{reponse.status_code} {reponse.text[:200]}")

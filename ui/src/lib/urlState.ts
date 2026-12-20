@@ -52,6 +52,8 @@ export type EtatUrl = {
    */
   vue?: Vue
   projet?: string
+  /** L’URL montre la portée effective, mais le compte utilise encore le défaut de chaque vue. */
+  projetImplicite?: boolean
   reunion?: string
   onglet?: OngletReunion
   q?: string
@@ -60,7 +62,7 @@ export type EtatUrl = {
 }
 
 /** Ordre FIXE, pour que deux états égaux produisent la même chaîne. */
-const ORDRE: (keyof EtatUrl)[] = ['vue', 'projet', 'reunion', 'onglet', 'q', 'traitements']
+const ORDRE: (keyof EtatUrl)[] = ['vue', 'projet', 'projetImplicite', 'reunion', 'onglet', 'q', 'traitements']
 
 // La sentinelle du sélecteur : elle déclenche la création d'un projet et ne
 // désigne aucune portée. Elle ne doit JAMAIS atteindre l'URL — un rechargement
@@ -78,7 +80,10 @@ export function lireUrl(search: string = location.search): EtatUrl {
   if (vue !== null) {
     etat.vue = (VUES as readonly string[]).includes(vue) ? (vue as Vue) : 'transcribe'
   }
-  if (projet && projet !== SENTINELLE_NOUVEAU) etat.projet = projet
+  if (projet && projet !== SENTINELLE_NOUVEAU) {
+    etat.projet = projet
+    if (params.get('projetImplicite') === '1') etat.projetImplicite = true
+  }
   const reunion = params.get('reunion')
   if (reunion) etat.reunion = reunion
   if ((ONGLETS_REUNION as readonly string[]).includes(onglet ?? '')) {
@@ -96,9 +101,10 @@ export function ecrireUrl(etat: EtatUrl): string {
     const valeur = etat[cle]
     if (!valeur) continue
     if (cle === 'projet' && valeur === SENTINELLE_NOUVEAU) continue
+    if (cle === 'projetImplicite' && (!etat.projet || etat.projet === SENTINELLE_NOUVEAU)) continue
     // Un onglet de réunion n'a de sens qu'avec une réunion.
     if (cle === 'onglet' && !etat.reunion) continue
-    params.set(cle, cle === 'traitements' ? '1' : String(valeur))
+    params.set(cle, valeur === true ? '1' : String(valeur))
   }
   const chaine = params.toString()
   return chaine ? `?${chaine}` : location.pathname

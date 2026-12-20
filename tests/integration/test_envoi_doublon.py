@@ -130,7 +130,7 @@ def test_meme_contenu_meme_compte_pendant_que_le_premier_tourne_est_refuse_en_no
     premier = envoyer(alice).json()["job_id"]
     attendre_en_cours(alice, premier)
 
-    refus = envoyer(alice, nom="copie.wav")
+    refus = envoyer(alice, nom="copie.wav", verifier_doublon_termine="true")
 
     assert refus.status_code == 409
     corps = refus.json()
@@ -198,13 +198,159 @@ def test_apres_la_fin_du_premier_un_nouvel_envoi_du_meme_fichier_est_accepte(com
     assert attendre(alice, second.json()["job_id"])["status"] == "done"
 
 
+def test_un_doublon_termine_est_signale_apres_redemarrage_au_compte_concerne(
+        comptes, pipeline, monkeypatch) -> None:
+    alice = connecte("alice")
+    premier = envoyer(alice).json()["job_id"]
+    etat = attendre(alice, premier)
+    assert etat["status"] == "done"
+    reunion = etat["result"]
+    monkeypatch.setattr(api_main, "jobs", JobManager(max_active=10))
+
+    envoi = envoyer(alice, nom="copie.wav", verifier_doublon_termine="true")
+
+    assert envoi.status_code == 200
+    job = envoi.json()["job_id"]
+    assert envoi.json()["reunion_existante"] == {
+        "name": reunion["name"],
+        "project_id": reunion["project_id"], "titre": "t",
+    }
+    assert hashlib.sha256(CONTENU).hexdigest() not in envoi.text + str(reunion)
+    # La copie attend la décision et son marqueur permet de la retrouver au démarrage.
+    # En fin de traitement, l'assertion de dossier vide vérifie le retrait des deux.
+    assert dossiers_d_envoi(comptes) == [f".envoi-retenu-{job}", job]
+    assert (comptes / "uploads" / job / "copie.wav").read_bytes() == CONTENU
+    assert alice.get("/api/jobs").json()["traitements"] == []
+    assert pipeline.appels == 1
+
+    bruno = connecte("bruno")
+    decision = f"/api/jobs/{job}/upload-decision"
+    assert bruno.post(decision, json={"ajouter": True}).status_code == 404
+    autre = envoyer(bruno, verifier_doublon_termine="true")
+    assert autre.status_code == 200 and reunion["name"] not in autre.text
+    assert attendre(bruno, autre.json()["job_id"])["status"] == "done"
+
+    assert alice.post(decision, json={"ajouter": True}).json() == {"job_id": job}
+    assert alice.post(decision, json={"ajouter": True}).json() == {"job_id": job}
+    assert attendre(alice, job)["status"] == "done"
+    assert pipeline.appels == 3
+    assert dossiers_d_envoi(comptes) == []
+
+
+def test_ouvrir_la_reunion_existante_abandonne_le_fichier_recu(comptes, pipeline) -> None:
+    alice = connecte("alice")
+    premier = envoyer(alice).json()["job_id"]
+    assert attendre(alice, premier)["status"] == "done"
+    envoi = envoyer(alice, verifier_doublon_termine="true").json()
+    decision = f"/api/jobs/{envoi['job_id']}/upload-decision"
+
+    assert envoi["reunion_existante"]
+    assert alice.post(decision, json={"ajouter": False}).status_code == 200
+    assert alice.post(decision, json={"ajouter": True}).status_code == 404
+    assert dossiers_d_envoi(comptes) == []
+    assert api_main.jobs.active_count() == 0
+    assert pipeline.appels == 1
+
+
+def test_un_envoi_sans_decision_expire_et_libere_le_fichier(comptes, pipeline, monkeypatch) -> None:
+    alice = connecte("alice")
+    premier = envoyer(alice).json()["job_id"]
+    assert attendre(alice, premier)["status"] == "done"
+    retenir = api_main.jobs.retenir_envoi
+    expire = threading.Event()
+
+    def retenir_pour_le_test(job, cible, nettoyer):
+        def nettoyer_et_signaler():
+            nettoyer()
+            expire.set()
+        retenir(job, cible, nettoyer_et_signaler, delai=0)
+
+    monkeypatch.setattr(api_main.jobs, "retenir_envoi", retenir_pour_le_test)
+    envoi = envoyer(alice, verifier_doublon_termine="true").json()
+    assert envoi["reunion_existante"]
+    assert expire.wait(5)
+    decision = alice.post(f"/api/jobs/{envoi['job_id']}/upload-decision", json={"ajouter": True})
+
+    assert decision.status_code == 404 and decision.json()["code"] == "transcribe.upload.expired"
+    assert dossiers_d_envoi(comptes) == []
+    assert api_main.jobs.active_count() == 0
+    assert pipeline.appels == 1
+
+
+def test_le_redemarrage_libere_uniquement_l_envoi_en_attente_de_decision(comptes, pipeline, monkeypatch) -> None:
+    alice = connecte("alice")
+    premier = envoyer(alice).json()["job_id"]
+    assert attendre(alice, premier)["status"] == "done"
+    envoi = envoyer(alice, verifier_doublon_termine="true").json()
+    job_id = envoi["job_id"]
+    uploads = comptes / "uploads"
+    assert envoi["reunion_existante"]
+    assert (uploads / job_id / "visio.wav").read_bytes() == CONTENU
+
+    # L'arrêt du processus interrompt le minuteur. Le nouveau gestionnaire ne connaît plus cet envoi.
+    retenu = api_main.jobs.get(job_id).envoi_retenu
+    retenu.expiration.cancel()
+    retenu.expiration.join(timeout=5)
+    monkeypatch.setattr(api_main, "jobs", JobManager(max_active=10))
+    monkeypatch.setattr(api_main, "_startup_reindex", lambda: None)
+    monkeypatch.setattr(api_main, "_startup_finops", lambda: None)
+    autre = uploads / "aabbccddeeff" / "autre.wav"
+    autre.parent.mkdir()
+    autre.write_bytes(AUTRE_CONTENU)
+
+    with TestClient(api_main.app, cookies=alice.cookies) as redemarre:
+        decision = redemarre.post(f"/api/jobs/{job_id}/upload-decision", json={"ajouter": True})
+
+    assert decision.status_code == 404 and decision.json()["code"] == "transcribe.upload.expired"
+    assert sorted(uploads.iterdir()) == [autre.parent]
+    assert autre.read_bytes() == AUTRE_CONTENU
+    assert pipeline.appels == 1
+
+
+def test_expiration_et_confirmation_ne_peuvent_pas_prendre_le_meme_fichier(monkeypatch) -> None:
+    manager = JobManager()
+    job = manager.create(owner="alice")
+    effets = []
+    monkeypatch.setattr(manager, "run", lambda *_args: effets.append("lancé"))
+    manager.retenir_envoi(job, lambda _progression: {}, lambda: effets.append("libéré"))
+    retenu = job.envoi_retenu
+    assert retenu is not None
+    depart = threading.Barrier(2)
+
+    def choisir(ajouter: bool) -> None:
+        depart.wait(timeout=5)
+        manager.decider_envoi(job, ajouter)
+
+    fils = [threading.Thread(target=choisir, args=(ajouter,)) for ajouter in (False, True)]
+    for fil in fils:
+        fil.start()
+    for fil in fils:
+        fil.join(5)
+    retenu.expiration.cancel()
+    assert effets in (["lancé"], ["libéré"])
+
+
+def test_un_jeton_d_appareil_ne_peut_pas_demander_un_doublon_termine(comptes, pipeline) -> None:
+    alice = connecte("alice")
+    premier = envoyer(alice).json()["job_id"]
+    etat = attendre(alice, premier)
+    assert etat["status"] == "done"
+    secret = alice.post("/api/jetons", json={"nom": "Mac de test"}).json()["secret"]
+    appareil = TestClient(api_main.app, headers={"Authorization": f"Bearer {secret}"})
+
+    envoi = envoyer(appareil, verifier_doublon_termine="true")
+
+    assert envoi.status_code == 200 and etat["result"]["name"] not in envoi.text
+    assert attendre(alice, envoi.json()["job_id"])["status"] == "done"
+
+
 def test_un_premier_traitement_en_echec_ne_compte_plus(comptes, pipeline) -> None:
     alice = connecte("alice")
     pipeline.echouer = True
     premier = envoyer(alice).json()["job_id"]
     assert attendre(alice, premier)["status"] == "error"
 
-    second = envoyer(alice)
+    second = envoyer(alice, verifier_doublon_termine="true")
 
     assert second.status_code == 200
     assert attendre(alice, second.json()["job_id"])["status"] == "error"

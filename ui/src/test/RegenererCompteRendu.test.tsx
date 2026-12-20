@@ -33,13 +33,15 @@ function traitement(sur: Partial<Traitement>): Traitement {
 }
 
 function monter(options: { liste?: ListeTraitements | null; rafraichir?: () => void; suivre?: () => void
-  surTermine?: (n: string) => void; langue?: 'fr' | 'en'; ultra?: boolean } = {}) {
+  surTermine?: (n: string) => void; langue?: 'fr' | 'en'; ultra?: boolean; redaction?: boolean; refusHistorique?: boolean } = {}) {
   const rafraichir = options.rafraichir ?? vi.fn()
   const suivre = options.suivre ?? vi.fn()
   const rendu = (liste: ListeTraitements | null) => (
     <LangProvider initiale={options.langue ?? 'fr'}>
       <TraitementsContext.Provider value={{ liste, rafraichir, suivre }}>
-        <RegenererCompteRendu name="reunion.md" documentScope="all" surTermine={options.surTermine} ultra={options.ultra} />
+        <RegenererCompteRendu name="reunion.md" documentScope="all" surTermine={options.surTermine}
+                              ultra={options.ultra} redaction={options.redaction}
+                              contexteCompteRenduDepasse={options.refusHistorique} />
       </TraitementsContext.Provider>
     </LangProvider>
   )
@@ -69,14 +71,14 @@ describe('modelesPrets', () => {
 })
 
 describe('RegenererCompteRendu', () => {
-  it('montre les modèles prêts avec leur modèle configuré ; un fournisseur non configuré est GRISÉ, sans bouton', async () => {
+  it('montre les lieux et les services prêts ; un fournisseur non configuré est grisé, sans bouton', async () => {
     monter()
     await userEvent.click(screen.getByRole('button', { name: 'Régénérer' }))
     const choix = await screen.findAllByRole('radio')
     expect(choix.map((r) => (r as HTMLInputElement).value)).toEqual(['mlx', 'mistral', 'anthropic'])
-    expect(screen.getByText('Qwen3-8B')).toBeTruthy()
-    expect(screen.getByText('mistral-small-latest')).toBeTruthy()
-    expect(screen.getByText('claude-sonnet-5-5')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Régénérer le compte rendu' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'En local' })).toHaveAccessibleDescription('Rien ne part en ligne.')
+    expect(screen.queryByText(/Qwen3-8B|mistral-small-latest|claude-sonnet-5-5/)).not.toBeInTheDocument()
     // Les fournisseurs non configurés se montrent, en grisé, avec une aide d'une ligne (jamais un bouton à choisir).
     for (const nom of ['OpenAI', 'Serveur compatible OpenAI']) {
       const ligne = screen.getByText(nom).closest('li') as HTMLElement
@@ -84,7 +86,7 @@ describe('RegenererCompteRendu', () => {
       expect(ligne).toHaveTextContent('Non configuré')
     }
     // Les choix sont de vrais boutons radio dans un groupe nommé.
-    expect(screen.getByRole('group', { name: 'Régénérer avec le modèle' })).toBeTruthy()
+    expect(screen.getByRole('group', { name: 'Où le rédiger' })).toBeTruthy()
   })
 
   it('sans fournisseur en ligne prêt : le seul modèle local, avec la marche à suivre', async () => {
@@ -113,7 +115,7 @@ describe('RegenererCompteRendu', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Régénérer ce compte rendu' }))
     expect(lancerCompteRendu).toHaveBeenCalledWith('reunion.md', 'all', 'mlx')
     expect(rafraichir).toHaveBeenCalledTimes(1)
-    expect(await screen.findByText(/Régénération lancée avec MLX/)).toBeTruthy()
+    expect(await screen.findByText(/En local. Vous pouvez quitter cette page./)).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: 'Suivre' }))
     expect(suivre).toHaveBeenCalledTimes(1)
   })
@@ -132,7 +134,7 @@ describe('RegenererCompteRendu', () => {
     expect(lancerCompteRendu).toHaveBeenCalledWith('reunion.md', 'all', 'mistral')
   })
 
-  it('une réunion ultra-confidentielle montre les fournisseurs en ligne DÉSACTIVÉS, avec leur raison en texte', async () => {
+  it('une réunion ultra-confidentielle montre une raison unique sous En ligne, même replié', async () => {
     monter({ ultra: true })
     await userEvent.click(screen.getByRole('button', { name: 'Régénérer' }))
     const radios = await screen.findAllByRole('radio') as HTMLInputElement[]
@@ -140,20 +142,26 @@ describe('RegenererCompteRendu', () => {
     expect(parValeur.mlx.disabled).toBe(false)
     expect(parValeur.mistral.disabled).toBe(true)
     expect(parValeur.anthropic.disabled).toBe(true)
-    // La raison est un TEXTE visible, lié à l'option (une option désactivée ne reçoit pas le focus : pas d'infobulle seule).
+    const bouton = screen.getByRole('button', { name: 'En ligne' })
+    const raison = screen.getByText('En local seulement, sauf accord du propriétaire.', { exact: true })
+    expect(bouton.nextElementSibling).toBe(raison)
+    expect(raison).toBeVisible()
+    expect(screen.getByRole('group')).toHaveAttribute('aria-describedby', raison.id)
     for (const p of ['mistral', 'anthropic']) {
-      const raison = parValeur[p].getAttribute('aria-describedby')
-      expect(raison).toBeTruthy()
-      expect(document.getElementById(raison!)).toHaveTextContent('Non autorisé pour la sensibilité de ce document')
+      expect(parValeur[p]).toHaveAccessibleDescription(raison.textContent!)
     }
-    expect(parValeur.mlx.getAttribute('aria-describedby')).toBeNull()
+    expect(parValeur.mlx).toHaveAccessibleDescription('Rien ne part en ligne.')
+    expect(screen.queryByText(/Non autorisé|Local uniquement/)).not.toBeInTheDocument()
+    await userEvent.click(bouton)
+    expect(bouton).toHaveAttribute('aria-expanded', 'false')
+    expect(raison).toBeVisible()
   })
 
   it('en ultra, le local est présélectionné même si le fournisseur retenu par le compte est en ligne, et rien ne demande de confirmation', async () => {
     vi.mocked(getReglagesTraitement).mockResolvedValue(RETENU('anthropic'))
     monter({ ultra: true })
     await userEvent.click(screen.getByRole('button', { name: 'Régénérer' }))
-    expect(((await screen.findByRole('radio', { name: /MLX/ })) as HTMLInputElement).checked).toBe(true)
+    expect(((await screen.findByRole('radio', { name: /^(En local|Local)$/ })) as HTMLInputElement).checked).toBe(true)
     await userEvent.click(screen.getByRole('button', { name: 'Régénérer ce compte rendu' }))
     aucuneFenetreDeConfirmation()
     expect(lancerCompteRendu).toHaveBeenCalledWith('reunion.md', 'all', 'mlx')
@@ -165,6 +173,7 @@ describe('RegenererCompteRendu', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Régénérer' }))
     await screen.findAllByRole('radio')
     await waitFor(() => expect((screen.getByRole('radio', { name: /Mistral/ }) as HTMLInputElement).disabled).toBe(false))
+    expect(screen.queryByText(/En local seulement, sauf accord du propriétaire/)).not.toBeInTheDocument()
   })
 
   it('hors ultra, aucune option n\'est désactivée', async () => {
@@ -183,7 +192,7 @@ describe('RegenererCompteRendu', () => {
     const radio = (await screen.findAllByRole('radio'))[0]
     radio.focus()
     await userEvent.keyboard('{Escape}')
-    expect(screen.queryByRole('group', { name: 'Régénérer avec le modèle' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Où le rédiger' })).toBeNull()
     expect(bouton).toHaveFocus()
     expect(bouton).toHaveAttribute('aria-expanded', 'false')
   })
@@ -210,9 +219,20 @@ describe('RegenererCompteRendu', () => {
       vi.mocked(getReglagesTraitement).mockResolvedValue(RETENU(retenu))
       const { unmount } = monter()
       await userEvent.click(screen.getByRole('button', { name: 'Régénérer' }))
-      expect((await screen.findByRole('radio', { name: /MLX/ }) as HTMLInputElement).checked).toBe(true)
+      expect((await screen.findByRole('radio', { name: /^(En local|Local)$/ }) as HTMLInputElement).checked).toBe(true)
       unmount()
     }
+  })
+
+  it('dans Rédiger, indique le fournisseur indisponible jusqu’au choix d’un autre', async () => {
+    vi.mocked(getReglagesTraitement).mockResolvedValue(RETENU('openai'))
+    monter({ redaction: true })
+    await userEvent.click(screen.getByRole('button', { name: 'Rédiger le compte rendu' }))
+    const avertissement = await screen.findByText(/OpenAI, retenu pour votre compte, n’est pas configuré/)
+    expect(await screen.findByRole('radio', { name: /^(En local|Local)$/ })).toBeChecked()
+    await userEvent.click(screen.getByRole('radio', { name: /Mistral/ }))
+    expect(avertissement).not.toBeInTheDocument()
+    expect(setReglagesTraitement).not.toHaveBeenCalled()
   })
 
   it('le refus de la règle d’envoi s’affiche en une phrase, sans le texte brut du serveur', async () => {
@@ -267,7 +287,76 @@ describe('RegenererCompteRendu', () => {
     await screen.findAllByRole('radio')
     await userEvent.click(screen.getByRole('button', { name: 'Régénérer ce compte rendu' }))
     vue.avec({ traitements: [traitement({ statut: 'error', erreur: 'boom' })], actifs: 0, en_attente: 0 })
-    expect((await screen.findByRole('alert')).textContent).toBe('La régénération a échoué. Le détail est dans la vue des traitements.')
+    expect((await screen.findByRole('alert')).textContent).toBe('La rédaction n’a pas abouti. Vous pouvez relancer.')
+  })
+
+  it('un refus de contexte efface le choix et exige une confirmation avant l’envoi en ligne', async () => {
+    const vue = monter({ redaction: true })
+    await userEvent.click(screen.getByRole('button', { name: /Rédiger le compte rendu/ }))
+    await screen.findAllByRole('radio')
+    const bouton = screen.getByRole('button', { name: 'Rédiger ce compte rendu' })
+    await userEvent.click(bouton)
+    vue.avec({ traitements: [traitement({
+      statut: 'error', erreur: 'diagnostic interne', erreur_code: 'step.error.contextExceeded',
+    })], actifs: 0, en_attente: 0 })
+
+    const alerte = await screen.findByRole('alert')
+    expect(alerte).toHaveTextContent('Réunion trop longue pour être rédigée en local.')
+    expect(alerte).toHaveTextContent('Vous pouvez la rédiger en ligne.')
+    expect(alerte).not.toHaveTextContent('diagnostic interne')
+    const local = screen.getByRole('radio', { name: /^(En local|Local)$/ })
+    expect(local).toBeDisabled()
+    expect(screen.queryAllByRole('radio', { checked: true })).toHaveLength(0)
+    expect(bouton).toBeDisabled()
+    await userEvent.click(local)
+    await userEvent.click(bouton)
+    expect(lancerCompteRendu).toHaveBeenCalledOnce()
+
+    await userEvent.click(screen.getByRole('radio', { name: /Mistral/ }))
+    expect(bouton).toBeEnabled()
+    await userEvent.click(bouton)
+    expect(await phraseDeLaFenetre()).toContain('Mistral')
+    await refuser(userEvent)
+    expect(lancerCompteRendu).toHaveBeenCalledOnce()
+
+    await userEvent.click(bouton)
+    await confirmerLaFenetre(userEvent)
+    expect(lancerCompteRendu).toHaveBeenCalledTimes(2)
+    expect(lancerCompteRendu).toHaveBeenLastCalledWith('reunion.md', 'all', 'mistral')
+  })
+
+  it.each([
+    { ultra: false, enLigne: true, aide: 'Vous pouvez la rédiger en ligne.' },
+    { ultra: false, enLigne: false, aide: 'Pour la rédiger, réglez un service en ligne dans Réglages, Services.' },
+    { ultra: true, enLigne: true, aide: 'Elle ne peut pas partir en ligne sans l’accord du propriétaire.' },
+  ])('rouvre un refus de contexte avec une seule aide ($aide)', async ({ ultra, enLigne, aide }) => {
+    if (!enLigne) vi.mocked(getConfig).mockResolvedValue({ ...CONFIG, llm_ready: { mlx: true } } as never)
+    vi.mocked(getReglagesTraitement).mockResolvedValue(RETENU('mistral'))
+    monter({ refusHistorique: true, ultra, redaction: true })
+    await userEvent.click(screen.getByRole('button', { name: 'Rédiger le compte rendu' }))
+
+    const alerte = await screen.findByRole('alert')
+    expect(await within(alerte).findByText(aide)).toBeInTheDocument()
+    expect(within(alerte).getAllByRole('paragraph')).toHaveLength(2)
+    const local = screen.getByRole('radio', { name: /^(En local|Local)$/ })
+    expect(local).toBeDisabled()
+    expect(local).toHaveAttribute('aria-describedby', alerte.id)
+    expect(screen.queryAllByRole('radio', { checked: true })).toHaveLength(0)
+    const bouton = screen.getByRole('button', { name: 'Rédiger ce compte rendu' })
+    expect(bouton).toBeDisabled()
+    if (enLigne) {
+      const mistral = screen.getByRole('radio', { name: /Mistral/ })
+      if (ultra) {
+        expect(mistral).toBeDisabled()
+        expect(mistral).toHaveAttribute('aria-describedby', alerte.id)
+        expect(screen.queryByText(/En local seulement|Local uniquement|Non autorisé/)).not.toBeInTheDocument()
+      }
+      else expect(mistral).toBeEnabled()
+    } else {
+      expect(screen.queryByRole('radio', { name: /Mistral/ })).toBeNull()
+    }
+    await userEvent.click(bouton)
+    expect(lancerCompteRendu).not.toHaveBeenCalled()
   })
 
   it('après un échec de régénération, « Suivre » reste affiché à côté du message et ouvre la vue des traitements', async () => {
@@ -306,7 +395,7 @@ describe('RegenererCompteRendu', () => {
     await screen.findAllByRole('radio')
     await userEvent.click(screen.getByRole('button', { name: 'Regenerate this report' }))
     vue.avec({ traitements: [traitement({ statut: 'error', erreur: 'boom' })], actifs: 0, en_attente: 0 })
-    expect((await screen.findByRole('alert')).textContent).toBe('Regeneration failed. Details are in the processing view.')
+    expect((await screen.findByRole('alert')).textContent).toBe('The report couldn’t be written. You can try again.')
     expect(screen.getByRole('button', { name: 'Follow' })).toBeTruthy()
   })
 
@@ -324,9 +413,9 @@ describe('RegenererCompteRendu', () => {
   it('tout existe en anglais', async () => {
     monter({ langue: 'en' })
     await userEvent.click(screen.getByRole('button', { name: 'Regenerate' }))
-    expect(await screen.findByRole('group', { name: 'Regenerate with the model' })).toBeTruthy()
+    expect(await screen.findByRole('group', { name: 'Where to write it' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Regenerate this report' })).toBeTruthy()
-    expect(screen.getByRole('radio', { name: /MLX/ })).toBeTruthy()
+    expect(screen.getByRole('radio', { name: /^(En local|Local)$/ })).toBeTruthy()
   })
 
   it('les libellés ont les mêmes clés en français et en anglais, sans répétition de texte français', () => {

@@ -1,6 +1,6 @@
 /**
  * L'écran Transcrire en deux zones : les réglages du traitement à gauche, le dépôt, « Ranger dans » + « Lancer » puis le suivi à droite.
- * Sur petit écran, les réglages s'ouvrent en fenêtre. Le fournisseur se choisit par le sélecteur partagé, dans le panneau des réglages.
+ * Sur petit écran, les réglages s'ouvrent en fenêtre. Les prérequis des voix sont indiqués près du dépôt.
  *
  * jsdom ne calcule pas la mise en page : on vérifie ici la STRUCTURE (qui est dans quelle zone, dans quel ordre, sur quelle ligne)
  * et le comportement de la fenêtre ; les mesures du bouton viennent de la démo (captures).
@@ -34,10 +34,10 @@ const CONFIG: AppConfig = {
   sensitivity_levels: ['ultra_confidential', 'confidential', 'standard'], default_sensitivity: 'standard',
 } as AppConfig
 
-function monter(options: { fichier?: boolean; langue?: 'fr' | 'en'; traitements?: never } = {}) {
-  const { fichier = false, langue = 'fr', traitements } = options
+function monter(options: { fichier?: boolean; langue?: 'fr' | 'en'; traitements?: never; config?: AppConfig } = {}) {
+  const { fichier = false, langue = 'fr', traitements, config = CONFIG } = options
   const rendu = render(
-    <LangProvider initiale={langue}><TranscribePanel config={CONFIG} onCompleted={vi.fn()} traitements={traitements ?? null} /></LangProvider>, { wrapper: avecConfirmation })
+    <LangProvider initiale={langue}><TranscribePanel config={config} onCompleted={vi.fn()} traitements={traitements ?? null} /></LangProvider>, { wrapper: avecConfirmation })
   if (fichier) choisir(rendu.container)
   return rendu
 }
@@ -64,7 +64,7 @@ describe('deux zones', () => {
     expect(panneau.compareDocumentPosition(depot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(within(panneau).getByRole('combobox', { name: 'Langue parlée' })).toBeInTheDocument()
     expect(within(panneau).getByRole('combobox', { name: 'Sensibilité du document' })).toBeInTheDocument()
-    expect(within(panneau).getByRole('group', { name: 'Où traiter' })).toBeInTheDocument()
+    expect(within(panneau).queryByRole('checkbox', { name: /Identifier les locuteurs/ })).not.toBeInTheDocument()
   })
 
   it('le dépôt, « Ranger dans » et le suivi sont hors du panneau des réglages', () => {
@@ -103,28 +103,20 @@ describe('deux zones', () => {
     expect(suivi.compareDocumentPosition(compagnon) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it('« Identifier les locuteurs » est grisé avec une aide d\'une ligne quand l\'installation manque, en français et en anglais', () => {
-    const fr = monter({ fichier: true })
-    expect(screen.getByRole('checkbox', { name: /Identifier les locuteurs/ })).toBeDisabled()
-    expect(screen.getByText('Jeton Hugging Face requis')).toBeInTheDocument()
-    fr.unmount()
-    monter({ fichier: true, langue: 'en' })
-    expect(screen.getByRole('checkbox', { name: /Identify the speakers/ })).toBeDisabled()
-    expect(screen.getByText('Hugging Face token required')).toBeInTheDocument()
-  })
-
-  it('la case du profilage dit ce qu\'elle produit (résumé et thèmes), sans promettre un titre ni nommer le modèle, en français et en anglais', () => {
-    const fr = monter({ fichier: true })
-    const caseFr = screen.getByRole('checkbox', { name: /Résumé et thèmes/ })
-    expect(caseFr.closest('label')).toHaveTextContent('Type de réunion, résumé, thèmes et profils des locuteurs')
-    expect(caseFr.closest('label')).not.toHaveTextContent('qwen')
-    expect(screen.queryByRole('checkbox', { name: /Titre et résumé/ })).toBeNull()
-    fr.unmount()
-    monter({ fichier: true, langue: 'en' })
-    const caseEn = screen.getByRole('checkbox', { name: /Summary and themes/ })
-    expect(caseEn.closest('label')).toHaveTextContent('Meeting type, summary, themes and speaker profiles')
-    expect(caseEn.closest('label')).not.toHaveTextContent('qwen')
-    expect(screen.queryByRole('checkbox', { name: /Title and summary/ })).toBeNull()
+  it.each([
+    { langue: 'fr', setup: { installed: false, token_configured: true }, cause: 'Pyannote n’est pas installé.',
+      lancer: 'Lancer la transcription' },
+    { langue: 'en', setup: { installed: true, token_configured: false }, cause: 'The Hugging Face token is missing.',
+      lancer: 'Start the transcription' },
+  ] as const)('indique le prérequis manquant avant le dépôt en $langue', async ({ langue, setup, cause, lancer }) => {
+    const rendu = monter({ langue, config: { ...CONFIG, diarization_setup: setup } })
+    expect(screen.getByText(cause)).toBeInTheDocument()
+    expect(screen.getByText(/docs\/installation\.md.*Séparation des voix et signatures vocales/)).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /docs\/installation\.md/ })).not.toBeInTheDocument()
+    choisir(rendu.container)
+    await userEvent.click(screen.getByRole('button', { name: lancer }))
+    expect(submitTranscribe).toHaveBeenCalledWith(expect.any(File), expect.objectContaining({ diarize: true }))
+    expect(screen.queryByText(/Voix à refaire|Voices to redo/)).not.toBeInTheDocument()
   })
 
   it('« Vous pouvez quitter cette page » est dit tant qu\'un traitement tourne, et pas au repos', async () => {
@@ -181,70 +173,6 @@ describe('deux zones', () => {
     await refuser(userEvent)
     aucuneFenetreDeConfirmation()
     expect(annulerTraitement).not.toHaveBeenCalled()
-  })
-})
-
-describe('le sélecteur de fournisseur dans le panneau', () => {
-  it('sous le sélecteur, une ligne dit où partent les données : rien ne sort du serveur en Local, l\'audio et le texte chez Mistral', async () => {
-    monter({ fichier: true })
-    expect(screen.getByText('Rien ne sort du serveur Memoglyph.')).toBeInTheDocument()
-    const groupe = within(reglages()).getByRole('group', { name: 'Où traiter' })
-    await userEvent.click(within(groupe).getByRole('button', { name: /^En ligne/ }))
-    await userEvent.click(within(groupe).getByRole('radio', { name: /Mistral/ }))
-    expect(screen.queryByText('Rien ne sort du serveur Memoglyph.')).not.toBeInTheDocument()
-    expect(screen.getByText('L’audio et le texte partent chez Mistral.')).toBeInTheDocument()
-    await userEvent.click(within(groupe).getByRole('radio', { name: /OpenAI/ }))
-    expect(screen.queryByText(/L’audio et le texte partent/)).not.toBeInTheDocument()   // OpenAI ne transcrit pas : l'autre ligne le dit
-  })
-
-  it('les mêmes lignes en anglais', async () => {
-    monter({ fichier: true, langue: 'en' })
-    expect(screen.getByText('Nothing leaves the Memoglyph server.')).toBeInTheDocument()
-    const groupe = within(screen.getByRole('region', { name: 'Processing settings' })).getByRole('group', { name: 'Where to process' })
-    await userEvent.click(within(groupe).getByRole('button', { name: /^Online/ }))
-    await userEvent.click(within(groupe).getByRole('radio', { name: /Mistral/ }))
-    expect(screen.getByText('Audio and text go to Mistral.')).toBeInTheDocument()
-  })
-
-  it('« Local » d’abord, « En ligne » replié, chaque fournisseur en ligne sous son vrai nom avec son état', async () => {
-    monter({ fichier: true })
-    const groupe = within(reglages()).getByRole('group', { name: 'Où traiter' })
-    expect(within(groupe).getByRole('radio', { name: /MLX/ })).toBeChecked()
-    expect(within(groupe).queryByRole('radio', { name: /OpenAI/ })).not.toBeInTheDocument()
-    await userEvent.click(within(groupe).getByRole('button', { name: /En ligne/ }))
-    expect(within(groupe).getByRole('radio', { name: /OpenAI/ })).toBeInTheDocument()
-    expect(within(groupe).getByText('Non configuré')).toBeInTheDocument()                    // Groq : grisé, dit tel quel
-    expect(within(groupe).queryByRole('radio', { name: /Groq/ })).not.toBeInTheDocument()
-  })
-
-  it('un document ultra-confidentiel grise « En ligne » avec « Local uniquement »', async () => {
-    monter({ fichier: true })
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Sensibilité du document' }), 'ultra_confidential')
-    const groupe = within(reglages()).getByRole('group', { name: 'Où traiter' })
-    expect(within(groupe).getByText(/Local uniquement/)).toBeInTheDocument()
-    await userEvent.click(within(groupe).getByRole('button', { name: /En ligne/ }))
-    expect(within(groupe).getByRole('radio', { name: /OpenAI/ })).toBeDisabled()
-  })
-
-  it('choisir un fournisseur en ligne l’envoie avec la transcription restée locale (OpenAI ne transcrit pas)', async () => {
-    monter({ fichier: true })
-    const groupe = within(reglages()).getByRole('group', { name: 'Où traiter' })
-    await userEvent.click(within(groupe).getByRole('button', { name: /En ligne/ }))
-    await userEvent.click(within(groupe).getByRole('radio', { name: /OpenAI/ }))
-    await userEvent.click(screen.getByRole('button', { name: 'Lancer la transcription' }))
-    await waitFor(() => expect(submitTranscribe).toHaveBeenCalled())
-    expect(vi.mocked(submitTranscribe).mock.calls[0][1]).toMatchObject({ llm_provider: 'openai', engine: 'whisper' })
-  })
-
-  it('choisir Mistral transcrit aussi en ligne ; revenir à « Local » rend le moteur local', async () => {
-    monter({ fichier: true })
-    const groupe = within(reglages()).getByRole('group', { name: 'Où traiter' })
-    await userEvent.click(within(groupe).getByRole('button', { name: /En ligne/ }))
-    await userEvent.click(within(groupe).getByRole('radio', { name: /Mistral/ }))
-    await userEvent.click(within(groupe).getByRole('radio', { name: /MLX/ }))
-    await userEvent.click(screen.getByRole('button', { name: 'Lancer la transcription' }))
-    await waitFor(() => expect(submitTranscribe).toHaveBeenCalled())
-    expect(vi.mocked(submitTranscribe).mock.calls[0][1]).toMatchObject({ llm_provider: 'mlx', engine: 'whisper' })
   })
 })
 

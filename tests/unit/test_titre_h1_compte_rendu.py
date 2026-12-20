@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from core import docid, library, llm, projects
-from core.experimental import app_report, pipeline, stages
+from tests.compte_rendu.donnees import reponse_structuree
 
 pytestmark = pytest.mark.unit
 
@@ -60,50 +60,14 @@ def test_le_cr_herite_ecrit_le_titre_lisible_dans_son_h1(monkeypatch, transcript
     assert meta["title"] == f"{LISIBLE} — compte rendu"
 
 
-def _etapes_simulees(monkeypatch) -> None:
-    """Le strict nécessaire pour que `run_stages` aille au bout sans modèle."""
-    monkeypatch.setattr(llm, "is_available", lambda **k: True)
-    monkeypatch.setattr(llm, "modele_servi", lambda p: "modele-test")
+def test_le_cr_de_l_application_ecrit_le_titre_lisible_dans_son_h1(monkeypatch, transcript_importe) -> None:
+    from core import report
 
-    def extraire(chunks, *, diag, **_k):
-        diag["stage1_extract"] = {"calls": [], "in_tok_est": 0, "out_tok_est": 0,
-                                  "failed_chunks": []}
-        return [{"gid": "g1", "start": "00:00:05", "text": "Prix fixé.", "kind": "fact",
-                 "speaker": "S1"}]
+    monkeypatch.setattr(llm, "chat_json", lambda *a, **k: reponse_structuree(k["schema"]))
+    monkeypatch.setattr(report, "classify_genre", lambda *a, **k: "generique")
 
-    def classer(units, themes, *, diag, **_k):
-        diag["stage3_classify"] = {"calls": []}
-        return {"g1": "other"}
+    resultat = report.generate_report(transcript_importe, provider="mlx")
 
-    def rendre(units, final, themes, *, diag, **_k):
-        diag["stage6_render"] = {"secondary_units": 1, "closing_units": 0,
-                                 "noise_units_omitted": 0, "kept_sentences": 0,
-                                 "rejected_sentences": [], "out_tok_est": 0}
-        return {"sections": [], "closing": [], "noise": [],
-                "secondary": [{"gid": "g1", "kind": "fact", "start": "00:00:05",
-                               "text": "Prix fixé."}]}
-
-    def structurer(*_a, diag, **_k):
-        diag["stage5_structure"] = {"b4_rejected": []}
-        return {"source_shape": "thematic", "thesis": {}, "tensions": [], "sections": []}
-
-    monkeypatch.setattr(stages, "extract_atomic", extraire)
-    monkeypatch.setattr(stages, "validate_units", lambda raw, *_a, **_k: raw)
-    monkeypatch.setattr(stages, "classify_units", classer)
-    monkeypatch.setattr(stages, "apply_veto", lambda classified, *_a, **_k: (classified, None))
-    monkeypatch.setattr(stages, "structure", structurer)
-    monkeypatch.setattr(stages, "render_and_guard", rendre)
-
-
-def test_le_cr_de_l_application_ecrit_le_titre_lisible_dans_son_h1(monkeypatch) -> None:
-    _etapes_simulees(monkeypatch)
-    meta = {"id": docid.nouveau(), "meeting_id": docid.nouveau(), "project_id": docid.nouveau(),
-            "title": SLUG, "source": SOURCE, "language": "fr"}
-
-    sortie = pipeline.run_stages(f"{SLUG}.md", {"meta": meta, "body": CORPS},
-                                 provider="mistral", seed=42)
-    contenu = app_report._assemble_app_report(f"{SLUG}.md", meta, "generique", sortie)
-
-    assert _h1(contenu) == f"# Compte rendu — {LISIBLE}"
-    front, _ = library._split_frontmatter(contenu)
+    assert _h1(resultat["content"]) == f"# Compte rendu — {LISIBLE}"
+    front, _ = library._split_frontmatter(resultat["content"])
     assert front["title"] == f"{LISIBLE} — compte rendu"

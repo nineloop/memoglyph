@@ -17,6 +17,12 @@ from .config import DIARIZATION_MODEL
 
 Progress = Callable[[float, str], None]
 
+_PYANNOTE_ABSENT = (
+    "pyannote.audio n'est pas installé. Exécute `uv sync --locked --group diar` "
+    "à la racine de Memoglyph. Accepte les conditions d'accès au modèle sur Hugging Face "
+    f"(https://huggingface.co/{DIARIZATION_MODEL}) et renseigne HF_TOKEN dans .env."
+)
+
 
 class DiarizationError(RuntimeError):
     """Erreur liée à la diarisation (dépendances, token, modèle…)."""
@@ -51,6 +57,37 @@ def _couper_la_telemetrie_de_pyannote() -> None:
     os.environ["PYANNOTE_METRICS_ENABLED"] = "false"
 
 
+def _dossier_en_cache(modele: str) -> Optional[str]:
+    """Le dossier local du modèle s'il est déjà dans le cache de Hugging Face, sans joindre le Hub ; sinon None.
+
+    `from_pretrained` de pyannote, appelé avec l'identifiant du dépôt, interrogeait le Hub à CHAQUE chargement,
+    modèle en cache compris. Avec le dossier local, rien ne sort : la configuration du pipeline désigne ses
+    sous-modèles par `$model/…`, résolus dans ce dossier.
+    """
+    try:
+        from huggingface_hub import snapshot_download
+    except ImportError:  # paquet absent : le chargement habituel décidera
+        return None
+    try:
+        return snapshot_download(modele, local_files_only=True)
+    except Exception:  # noqa: BLE001 — absent du cache (premier usage) ou cache illisible : le Hub décidera
+        return None
+
+
+def _depuis_le_cache_d_abord(charger, **options):
+    """`charger(source, **options)` depuis le dossier en cache ; depuis le Hub seulement si le modèle n'y est pas
+    (premier usage) ou si le dossier local ne suffit pas."""
+    local = _dossier_en_cache(DIARIZATION_MODEL)
+    if local:
+        try:
+            resultat = charger(local, **options)
+            if resultat is not None:
+                return resultat
+        except Exception:  # noqa: BLE001 — cache incomplet : on retombe sur le chargement par le Hub
+            pass
+    return charger(DIARIZATION_MODEL, **options)
+
+
 def _pick_device():
     import torch
 
@@ -78,12 +115,9 @@ def load_pipeline(hf_token: Optional[str]):
     try:
         from pyannote.audio import Pipeline
     except ImportError as exc:
-        raise DiarizationError(
-            "pyannote.audio n'est pas installé. Installe :  "
-            "pip install pyannote.audio torch"
-        ) from exc
+        raise DiarizationError(_PYANNOTE_ABSENT) from exc
     try:
-        pipe = Pipeline.from_pretrained(DIARIZATION_MODEL, token=hf_token)
+        pipe = _depuis_le_cache_d_abord(Pipeline.from_pretrained, token=hf_token)
     except Exception as exc:  # noqa: BLE001
         raise DiarizationError(
             f"Impossible de charger '{DIARIZATION_MODEL}'. Vérifie ton HF_TOKEN et "
@@ -118,7 +152,31 @@ def diarize(
     if progress:
         progress(0.3, messages.analyse_locuteurs())
 
-    output = pipe(str(wav_path))
+    if progress is None:
+        output = pipe(str(wav_path))
+    else:
+        # pyannote signale chaque lot de segmentation et d'empreintes et la fin des autres phases.
+        intervalles = {
+            "segmentation": (0.30, 0.54),
+            "speaker_counting": (0.54, 0.56),
+            "embeddings": (0.56, 0.90),
+            "discrete_diarization": (0.90, 0.96),
+        }
+
+        def suivre(etape, _artefact, *, total=None, completed=None, **_contexte):
+            bornes = intervalles.get(etape)
+            if bornes is None:
+                return
+            debut, fin = bornes
+            if completed is None:
+                fraction = 1.0
+            elif total:
+                fraction = min(1.0, max(0.0, completed / total))
+            else:
+                return
+            progress(debut + fraction * (fin - debut), messages.analyse_locuteurs())
+
+        output = pipe(str(wav_path), hook=suivre)
 
     # pyannote 4.x renvoie un DiarizeOutput ; 3.x renvoie directement une Annotation.
     annotation = getattr(output, "speaker_diarization", output)
@@ -184,10 +242,8 @@ def _modele_empreinte(hf_token: Optional[str] = None):
     try:
         from pyannote.audio import Inference, Model
     except ImportError as exc:
-        raise DiarizationError("pyannote.audio n'est pas installé") from exc
-    modele = Model.from_pretrained(
-        DIARIZATION_MODEL, token=hf_token, subfolder="embedding",
-    )
+        raise DiarizationError(_PYANNOTE_ABSENT) from exc
+    modele = _depuis_le_cache_d_abord(Model.from_pretrained, token=hf_token, subfolder="embedding")
     inference = Inference(modele, window="whole")
     try:
         inference.to(_pick_device())

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
+
 # Un échec dont la cause n'est dans aucune ligne de la table : une phrase générale, jamais le texte brut.
 INCONNU = "step.error.unexpected"
 
@@ -23,13 +24,29 @@ INCONNU = "step.error.unexpected"
 # classe de l'exception vers `object`, et la première classe connue gagne.
 PAR_CLASSE: dict[str, str] = {
     "TranscriptNonCitable": "step.error.notCitable",
-    "ExtractionVide": "step.error.emptyExtraction",
     "EnvoiRefuse": "step.error.sendRefused",
     # Deux sous-classes, trouvées par leur nom AVANT celui de leur famille (`EnvoiRefuse`, `LLMError`).
     "ModeleGratuitRefuse": "step.error.freeModelRestricted",
     "LimiteDeDemandes": "step.error.rateLimited",
     "LLMError": "step.error.modelUnavailable",
     "LLMMalformedOutputError": "step.error.modelUnavailable",
+    # Compte rendu structuré. TranscriptNonCitable garde le même code.
+    "GabaritInvalide": "step.error.templateInvalid",
+    "ProjetInvalide": "step.error.templateInvalid",
+    "FichierIntrouvable": "step.error.templateInvalid",
+    "ModeleInconnu": "step.error.settingsInvalid",
+    "EffortNonPermis": "step.error.settingsInvalid",
+    "CleAbsente": "step.error.keyMissing",
+    # Sous-classe de RequeteRefusee, trouvée par son nom avant celui de sa famille.
+    "QuotaAtteint": "step.error.rateLimited",
+    "RequeteRefusee": "step.error.sendRefused",
+    "ServeurInjoignable": "step.error.modelUnavailable",
+    "ModeleNonCharge": "step.error.modelUnavailable",
+    "MoteurInterrompu": "step.error.modelUnavailable",
+    "DelaiDepasse": "step.error.timeout",
+    "ContexteDepasse": "step.error.contextExceeded",
+    "SortieTronquee": "step.error.malformedOutput",
+    "SortieInvalide": "step.error.malformedOutput",
 }
 
 # Tous les codes que ce module peut rendre : l'interface doit avoir `job.<code>` dans les deux langues.

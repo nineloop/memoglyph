@@ -35,13 +35,23 @@ def _envoi():
     return sensitivity.Envoi(sensibilite="standard", proprietaire="alice", document_id="doc-1")
 
 
-def test_l_extraction_atomique_ne_compte_pas_le_refus_comme_tranche_perdue(gratuit_devenu_ultra) -> None:
-    from core.experimental import stages
-    diag: dict = {}
+def test_le_cr_structure_propage_le_refus_sans_envoi_ni_rapport(gratuit_devenu_ultra, monkeypatch, tmp_path) -> None:
+    from core import docid, library, report
+
+    source = tmp_path / "reunion.md"
+    source.write_text("## Transcript\n\n[00:00:01] La vente est confirmée.\n", encoding="utf-8")
+    meta = {"id": docid.nouveau(), "meeting_id": docid.nouveau(),
+            "project_id": docid.nouveau(), "title": "Réunion"}
+    monkeypatch.setattr(library, "get_transcript", lambda _: {"meta": meta, "body": source.read_text(encoding="utf-8")})
+    monkeypatch.setattr(library, "transcript_path", lambda _: source)
+    monkeypatch.setattr(library, "envoi_du_document", lambda *_: _envoi())
+
     with pytest.raises(sensitivity.ModeleGratuitRefuse):
-        stages.extract_atomic(["premier extrait"], provider="openrouter", seed=1, diag=diag, envoi=_envoi())
-    assert "stage1_extract" not in diag, "rien n'a été compté : l'étape ne s'est pas terminée en dégradé"
+        report.generate_report(source.name, provider="openrouter")
     assert gratuit_devenu_ultra.requetes == []
+    documents = set(tmp_path.iterdir())
+    assert source in documents
+    assert documents == {source}
 
 
 def test_le_map_reduce_ne_compte_pas_le_refus_comme_tranche_perdue(gratuit_devenu_ultra) -> None:

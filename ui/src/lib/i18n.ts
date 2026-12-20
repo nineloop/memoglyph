@@ -115,6 +115,14 @@ export interface EtapeJob {
   message: string
 }
 
+export function nomLangue(code: string, langue: string): string {
+  try {
+    return new Intl.DisplayNames(langue, { type: 'language' }).of(code) ?? code
+  } catch {
+    return code
+  }
+}
+
 /**
  * Traduit une étape, ou rend le repli du backend.
  *
@@ -125,7 +133,31 @@ export interface EtapeJob {
  */
 export function traduireEtape(lang: Lang, etape: EtapeJob): string {
   if (!etape.code) return etape.message
-  const key = `job.${etape.code}` as MessageKey
+  const whisper = etape.code === 'step.model.downloading'
+    && typeof etape.params.what === 'string' && etape.params.what.toLowerCase().includes('whisper')
+  const key = (whisper ? 'job.step.model.whisperDownloading' : `job.${etape.code}`) as MessageKey
   if (!(key in CATALOGUES[lang])) return etape.message
+  if (whisper || etape.code === 'step.model.cohereDownloading' || etape.code === 'step.model.languageDetectorDownloading') {
+    const annonce = translate(lang, key)
+    const mo = etape.params.size
+    if (typeof mo !== 'number' || !Number.isFinite(mo) || mo <= 0) return annonce
+    if (mo < 1000 && etape.code === 'step.model.languageDetectorDownloading') {
+      return `${annonce} (${translate(lang, 'size.mb', { valeur: mo.toLocaleString(lang) })})`
+    }
+    const valeur = (mo / 1000).toLocaleString(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+    return `${annonce} (${translate(lang, 'size.gb', { valeur })})`
+  }
+  if ((etape.code === 'step.language.cohereRecognised'
+       || etape.code === 'step.language.recognisedParts'
+       || etape.code === 'step.language.recognisedWhole'
+       || etape.code === 'step.language.cohereAccount'
+       || etape.code === 'step.language.insufficientSpeechAccount')
+      && typeof etape.params.language === 'string') {
+    let language = nomLangue(etape.params.language, lang)
+    if (etape.code !== 'step.language.insufficientSpeechAccount') {
+      language = language.charAt(0).toLocaleUpperCase(lang) + language.slice(1)
+    }
+    return translate(lang, key, { ...etape.params, language })
+  }
   return translate(lang, key, etape.params)
 }

@@ -3,65 +3,60 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { LangProvider } from '../components/LangProvider'
-import { BoutonPlus } from '../components/MobileNav'
-import type { EntreePlus } from '../components/MobileNav'
+import { MenuReglages } from '../components/MenuReglages'
+import { ThemeProvider } from '../design/theme'
 
-const ENTREES: EntreePlus[] = [
-  { id: 'voices', label: 'Voix', icon: 'volume' },
-  { id: 'usage', label: 'Usage', icon: 'monitor' },
-  { id: 'dedup', label: 'Doublons', icon: 'report' },
-  { id: 'trash', label: 'Corbeille', icon: 'trash', badge: 3 },
-]
-
-function monter(courant = 'library', surChoisir = vi.fn()) {
-  render(<LangProvider><BoutonPlus entrees={ENTREES} courant={courant} surChoisir={surChoisir} /></LangProvider>)
-  return { surChoisir }
+function monter(vue = 'library', surNaviguer = vi.fn()) {
+  render(<LangProvider><ThemeProvider>
+    <MenuReglages vue={vue} surNaviguer={surNaviguer} lectureSeule={false} corbeille={3} etatServices={null} />
+  </ThemeProvider></LangProvider>)
+  return { surNaviguer, avatar: screen.getByRole('button', { name: 'Réglages' }) }
 }
 
 beforeEach(() => { localStorage.clear(); localStorage.setItem('memoglyph.lang', 'fr') })
 
-describe('le bouton « Plus » du dock mobile', () => {
+describe('les écrans secondaires dans le menu de l’avatar', () => {
   it('reste fermé tant qu’on ne le touche pas ; un toucher ouvre les autres écrans', async () => {
-    monter()
-    const plus = screen.getByRole('button', { name: 'Plus' })
-    expect(plus).toHaveAttribute('aria-expanded', 'false')
+    const { avatar } = monter()
+    expect(avatar).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('button', { name: 'Voix' })).not.toBeInTheDocument()
-    await userEvent.click(plus)
-    expect(plus).toHaveAttribute('aria-expanded', 'true')
-    const feuille = screen.getByRole('group', { name: /plus d.écrans/i })
-    for (const nom of ['Voix', 'Usage', 'Doublons', /Corbeille/]) {
-      expect(within(feuille).getByRole('button', { name: nom })).toBeInTheDocument()
+    await userEvent.click(avatar)
+    expect(avatar).toHaveAttribute('aria-expanded', 'true')
+    const menu = within(screen.getByRole('group', { name: 'Réglages' }))
+    for (const nom of ['Voix', 'Usage', /^Entretien/]) {
+      expect(menu.getByRole('button', { name: nom })).toBeInTheDocument()
     }
   })
 
-  it('chaque écran secondaire est à DEUX touches au plus et referme la feuille', async () => {
-    const { surChoisir } = monter()
-    await userEvent.click(screen.getByRole('button', { name: 'Plus' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Doublons' }))
-    expect(surChoisir).toHaveBeenCalledWith('dedup')
-    expect(screen.getByRole('button', { name: 'Plus' })).toHaveAttribute('aria-expanded', 'false')
+  it('chaque écran secondaire est à deux touches et le menu se referme', async () => {
+    const { surNaviguer, avatar } = monter()
+    await userEvent.click(avatar)
+    await userEvent.click(screen.getByRole('button', { name: /^Entretien/ }))
+    expect(surNaviguer).toHaveBeenCalledWith('maintenance')
+    expect(avatar).toHaveAttribute('aria-expanded', 'false')
   })
 
-  it('Échap referme et rend le focus au bouton ; un toucher à côté referme aussi', async () => {
-    monter()
-    const plus = screen.getByRole('button', { name: 'Plus' })
-    await userEvent.click(plus)
+  it('Échap referme et rend le focus à l’avatar ; un toucher à côté referme aussi', async () => {
+    const { avatar } = monter()
+    await userEvent.click(avatar)
     await userEvent.keyboard('{Escape}')
-    expect(plus).toHaveAttribute('aria-expanded', 'false')
-    expect(plus).toHaveFocus()
-    await userEvent.click(plus)
+    expect(avatar).toHaveAttribute('aria-expanded', 'false')
+    expect(avatar).toHaveFocus()
+    await userEvent.click(avatar)
     await userEvent.click(document.body)
-    expect(plus).toHaveAttribute('aria-expanded', 'false')
+    expect(avatar).toHaveAttribute('aria-expanded', 'false')
   })
 
-  it('marque « Plus » comme courant quand l’écran affiché est l’un des siens', () => {
-    monter('voices')
-    expect(screen.getByRole('button', { name: 'Plus' })).toHaveClass('on')
+  it('marque l’écran courant dans le menu', async () => {
+    const { avatar } = monter('voices')
+    await userEvent.click(avatar)
+    expect(screen.getByRole('button', { name: 'Voix' })).toHaveAttribute('aria-current', 'page')
   })
 
-  it('le compteur de la corbeille est visible dans la feuille', async () => {
-    monter()
-    await userEvent.click(screen.getByRole('button', { name: 'Plus' }))
-    expect(within(screen.getByRole('button', { name: /Corbeille/ })).getByText('3')).toBeInTheDocument()
+  it('montre le compte de la corbeille uniquement dans Entretien', async () => {
+    const { avatar } = monter()
+    expect(within(avatar).queryByText('3')).not.toBeInTheDocument()
+    await userEvent.click(avatar)
+    expect(within(screen.getByRole('button', { name: /^Entretien/ })).getByText('3')).toBeInTheDocument()
   })
 })

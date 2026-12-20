@@ -55,14 +55,14 @@ describe.each([['clair', CLAIR], ['sombre', SOMBRE]] as const)('contrastes du th
   })
 })
 
-describe('le dock se détache du fond', () => {
-  it('thème clair : le dock est au moins 3:1 plus foncé que la page', () => {
+describe('l’en-tête du style B', () => {
+  it('thème clair : l’en-tête est au moins 3:1 plus foncé que la page', () => {
     const dock = couleurDuJeton(CLAIR, '--dock-bg')
     expect(dock, 'le jeton --dock-bg manque dans index.css').not.toBeNull()
     expect(rapport(composer(dock!, fondDePage(CLAIR)), fondDePage(CLAIR))).toBeGreaterThanOrEqual(3)
   })
 
-  it('le texte du dock reste lisible sur son fond, dans les deux thèmes (≥ 4,5:1)', () => {
+  it('le texte de l’en-tête reste lisible sur son fond, dans les deux thèmes (≥ 4,5:1)', () => {
     for (const table of [CLAIR, SOMBRE]) {
       const fond = couleurDuJeton(table, '--dock-bg')
       const texte = couleurDuJeton(table, '--dock-fg')
@@ -72,13 +72,16 @@ describe('le dock se détache du fond', () => {
     }
   })
 
-  it('thème sombre : le dock est au moins 3:1 plus clair que la page', () => {
-    const dock = couleurDuJeton(SOMBRE, '--dock-bg')
-    expect(dock, 'le jeton --dock-bg manque dans le bloc sombre').not.toBeNull()
-    expect(rapport(composer(dock!, fondDePage(SOMBRE)), fondDePage(SOMBRE))).toBeGreaterThanOrEqual(3)
+  it('le focus et le soulignement actif gardent un contraste de 3:1 sur l’en-tête dans les deux thèmes', () => {
+    for (const table of [CLAIR, SOMBRE]) {
+      const fond = couleurDuJeton(table, '--dock-bg')!
+      for (const jeton of ['--focus-tete', '--breast']) {
+        expect(rapport(couleurDuJeton(table, jeton)!, fond)).toBeGreaterThanOrEqual(3)
+      }
+    }
   })
 
-  it('les étiquettes des entrées du dock (--dock-muted) restent lisibles sur son fond, dans les deux thèmes (≥ 4,5:1)', () => {
+  it('les libellés des entrées inactives (--dock-muted) restent lisibles sur son fond, dans les deux thèmes (≥ 4,5:1)', () => {
     for (const table of [CLAIR, SOMBRE]) {
       const fond = couleurDuJeton(table, '--dock-bg')
       const texte = couleurDuJeton(table, '--dock-muted')
@@ -88,7 +91,7 @@ describe('le dock se détache du fond', () => {
     }
   })
 
-  it("l'état actuel (verre blanc à 92 %) ne passe pas : le test peut échouer", () => {
+  it("une surface flottante ton sur ton ne suffit pas à séparer les éléments", () => {
     const verre = couleurDuJeton(CLAIR, '--panel-glass')!
     expect(rapport(composer(verre, fondDePage(CLAIR)), fondDePage(CLAIR))).toBeLessThan(3)
   })
@@ -122,5 +125,19 @@ describe.each([['clair', CLAIR], ['sombre', SOMBRE]] as const)('boutons d\'actio
   })
   it('au survol, le texte sur le fond violet plein reste lisible (≥ 4,5:1)', () => {
     expect(rapport(couleurDuJeton(table, '--accent-text')!, couleurDuJeton(table, '--llm')!)).toBeGreaterThanOrEqual(4.5)
+  })
+})
+
+describe.each([['clair', CLAIR], ['sombre', SOMBRE]] as const)('contrastes du style B, thème %s', (_nom, table) => {
+  it('rend le champ de recherche lisible et son contour perceptible', () => {
+    expect(rapport(couleurDuJeton(table, '--cherche-texte')!, couleurDuJeton(table, '--cherche-fond')!)).toBeGreaterThanOrEqual(4.5)
+    expect(rapport(couleurDuJeton(table, '--cherche-filet')!, couleurDuJeton(table, '--dock-bg')!)).toBeGreaterThanOrEqual(3)
+  })
+
+  it('distingue la couleur du lien de l’aplat sous un texte blanc', () => {
+    for (const fond of ['--plein', '--pastille']) {
+      expect(rapport(couleurDuJeton(table, '--plein-texte')!, couleurDuJeton(table, fond)!)).toBeGreaterThanOrEqual(4.5)
+    }
+    expect(rapport(couleurDuJeton(table, '--poitrail-texte')!, couleurDuJeton(table, '--breast-bg')!)).toBeGreaterThanOrEqual(4.5)
   })
 })

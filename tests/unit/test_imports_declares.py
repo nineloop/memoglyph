@@ -1,18 +1,8 @@
-"""Tout ce que `core/` et `api/` importent doit être déclaré.
+"""Vérifie que les dépendances importées par `core/` et `api/` sont déclarées.
 
-Défaut d'origine, élargi par ce balayage :
-`transformers` — moteur d'embedding PAR DÉFAUT — n'était dans aucun des trois
-manifestes, et `requests` — qui porte réellement tous les appels Mistral, le SDK
-n'étant pas installé — n'y était que par transitivité. Les deux fonctionnaient
-sur la machine de développement et auraient cassé sur `uv sync --locked` propre.
-
-`make check` ne pouvait pas le voir : les seuls tests qui chargent ces chemins
-sont marqués `ml` et sortent du portail. C'est le motif « un contrôle peut
-passer en regardant ailleurs » d'AGENTS.md, appliqué aux dépendances.
-
-Ce test est STATIQUE : il lit les imports par AST et les manifestes par tomllib,
-sans rien importer. Il tourne donc dans la CI légère, là où les paquets ML sont
-justement absents.
+Le moteur d’embeddings dépend de `transformers` et les requêtes Mistral de
+`requests`. Le contrôle lit les imports et les manifestes sans charger les
+modules, y compris ceux que seuls les tests ML exécutent.
 """
 
 from __future__ import annotations
@@ -34,6 +24,8 @@ DISTRIBUTION = {
     "argon2": "argon2-cffi",
     "sqlite_vec": "sqlite-vec",
     "pyannote": "pyannote.audio",
+    "mlx_audio": "mlx-audio",
+    "mlx_vlm": "mlx-vlm",
     "mlx_whisper": "mlx-whisper",
     # `core/llm_mlx.py` LANCE `mlx_lm.server` en sous-processus et ne l'importe
     # pas — il n'a aucune raison de payer un runtime MLX dans le processus
@@ -51,10 +43,10 @@ DISTRIBUTION = {
 OPTIONNELS = {
     "mistralai": "SDK Mistral : jamais installé ici, repli HTTP via `requests` "
                  "dans core/stt_mistral.py et core/llm_mistral.py",
-    "huggingface_hub": "lecture SEULE du cache pour ANNONCER un téléchargement "
-                       "de modèle au premier usage ; présent "
-                       "transitivement avec la stack ML, repli gardé si absent "
-                       "dans core/stt_whisper.py et core/pipeline.py",
+    "huggingface_hub": "lecture seule du cache pour annoncer un téléchargement "
+                       "(Whisper et compte rendu) ou retrouver la révision épinglée (Cohere). "
+                       "Présent avec la stack ML, repli gardé dans core/stt_whisper.py, "
+                       "core/stt_cohere.py et core/pipeline.py",
 }
 
 

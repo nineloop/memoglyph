@@ -43,6 +43,9 @@ class Transcript:
     # l'arabe, quand la documentation de « Voxtral Mini Transcribe V2 » en
     # annonce 13 avec. Savoir lequel a tourné change la réponse.
     model_servi: Optional[str] = None
+    # Comment la langue a été décidée (`core/langue_parole.py`) : source, secondes de parole,
+    # probabilité. Écrit dans la provenance du transcript ; None pour un moteur sans garde (Voxtral).
+    decision_langue: Optional[dict] = None
 
 
 class STTEngine(Protocol):

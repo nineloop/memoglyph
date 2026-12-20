@@ -35,11 +35,17 @@ RACINE = Path(__file__).resolve().parents[2] / "core"
 # Les fichiers qui appellent la façade aujourd'hui. Ancre de non-vacuité : un
 # balayage qui ne trouverait plus aucun appel passerait la règle 1 sur du vide.
 APPELANTS_DE_LA_FACADE = {"report.py", "profiling.py", "rag.py", "ecl.py",
-                          "experimental/stages.py"}
+                          "experimental/app_report.py"}
 
 # Les appels directs à un moteur ou un client, hors des modules de moteur, et
 # pourquoi la façade n'est pas leur porte. (fichier, appel tel qu'écrit) → raison.
 APPELS_DIRECTS: dict[tuple[str, str], str] = {
+    ("compte_rendu/chaine.py", "import httpx"):
+        "type du client HTTP des appels directs ; le produit utilise la façade locale "
+        "et applique la règle d'envoi juste avant `cr.produire`",
+    ("compte_rendu/fournisseurs.py", "import httpx"):
+        "transport des appels directs de l'étape 2 ; le produit transmet ses appels "
+        "à la façade locale avec l'envoi du document",
     ("ecl.py", "moteur.chat_json"):
         "moteur MLX propre à l'ECL (Granite), toujours LOCAL (`ecl.moteur_local`) : rien ne sort",
     ("pipeline.py", "engine.transcribe"):

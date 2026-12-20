@@ -1,3 +1,4 @@
+import { translate } from '../lib/i18n'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -63,7 +64,7 @@ it('sépare le nom confirmé de la suggestion LLM et affiche la provenance proje
     .getByRole('button', { name: /Voix 2/ }))
   expect(screen.getByText('Suggestion du modèle')).toBeInTheDocument()
 
-  await user.click(screen.getByRole('button', { name: 'Confirmer « Bob »' }))
+  await user.click(screen.getByRole('button', { name: translate('fr', 'voices.suggestion.confirm', { suggestion: 'Bob' }) }))
   await waitFor(() => expect(renameVoice).toHaveBeenCalledWith(2, 'Bob', 'project-1'))
 })
 
@@ -289,7 +290,7 @@ it('l’échec d’un renommage dit la phrase du contexte : ni « HTTP », ni le
   await screen.findByRole('heading', { name: 'Alice' })
   await user.click(within(screen.getByLabelText('Registre des voix')).getByRole('button', { name: /Voix 2/ }))
 
-  await user.click(screen.getByRole('button', { name: 'Confirmer « Bob »' }))
+  await user.click(screen.getByRole('button', { name: translate('fr', 'voices.suggestion.confirm', { suggestion: 'Bob' }) }))
 
   expect(await screen.findByText('Le nom de la voix n’a pas pu être enregistré.')).toBeInTheDocument()
   expect(screen.getByRole('alert')).toHaveTextContent('Le nom de la voix n’a pas pu être enregistré.')   // annoncée

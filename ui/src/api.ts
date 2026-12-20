@@ -1,4 +1,3 @@
-import { FOURNISSEUR_LOCAL_DE_REPLI } from './lib/fournisseurs'
 import type { EtapeJob } from './lib/i18n'
 // Client API typé vers le backend FastAPI (proxifié sur /api par Vite).
 
@@ -44,12 +43,15 @@ export interface AppConfig {
   default_project: string
   default_project_id: string
   whisper_model: string
+  cohere_model?: string
   llm_model: string
   mistral_chat_model?: string
   mistral_stt_model?: string
   max_upload_mb: number
+  min_transcription_seconds?: number
   supported_extensions: string[]
   diarization_available: boolean
+  diarization_setup?: { installed: boolean; token_configured: boolean }
   llm_available: boolean
   /**
    * `{fournisseur → prêt}` et `{fournisseur → modèle servi}`, construits depuis
@@ -61,6 +63,7 @@ export interface AppConfig {
    */
   llm_ready?: Record<string, boolean>
   llm_models?: Record<string, string>
+  ovh_compte_rendu?: { modele: string; pret: boolean } | null
   /** Où tourne chaque fournisseur et s'il est prêt, y compris ceux que `llm_providers` ne propose pas. Ni clé, ni modèle. */
   llm_etats?: Record<string, EtatFournisseur>
   /**
@@ -128,6 +131,13 @@ export interface Meeting {
   reports: LibraryItem[]
   preferred_transcript: LibraryItem | null
   quality_reservations: QualityReservation[]
+  sensitivity?: string
+  sensitivity_effective?: string
+  report_error?: string | null
+  citations_a_verifier?: number | null
+  voix_a_refaire?: boolean
+  relance_voix_possible?: boolean
+  relance_voix_indisponible?: string | null
 }
 
 // ---- Projets (un projet = un dossier de output/) ----
@@ -138,17 +148,25 @@ export interface Project {
   kind: 'inbox' | 'regular'
   /** Compte propriétaire ; `null` = projet d'avant les comptes, vu des seuls administrateurs. */
   owner?: string | null
+  genre?: string | null
   count: number
 }
 
 export const getProjects = () => fetch('/api/projects').then(j<Project[]>)
 
-export const createProject = (name: string) =>
+export const createProject = (name: string, genre?: string) =>
   fetch('/api/projects', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name }),
+    body: JSON.stringify({ name, genre }),
   }).then(j<Project>)
+
+export const setProjectGenre = (id: string, genre: string) =>
+  fetch(`/api/projects/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ genre }),
+  }).then(async (r) => (r.ok ? ((await r.json()) as { id: string; genre: string }) : refus(r)))
 
 // `viewScope` est OBLIGATOIRE sur tout ce qui vise UN document précis. Un
 // paramètre optionnel est un paramètre qu'on oubliera — et l'oubli ne se voit
@@ -217,10 +235,11 @@ export interface TranscriptDetail {
 }
 
 export interface TranscribeOptions {
-  engine: string
+  engine?: string
+  audioSurCeMac?: boolean
   language: string
   diarize: boolean
-  profile: boolean
+  profile?: boolean
   report_on?: boolean
   timestamps: boolean
   destinationProjectId: string
@@ -233,14 +252,27 @@ export interface TranscribeOptions {
 // ---------- Traitements ----------
 
 export type StatutTraitement = 'pending' | 'running' | 'done' | 'error'
+export type EtatFile = 'en_attente' | 'en_cours' | 'termine' | 'echec' | 'annule' | 'bloque' | 'a_reprendre' | 'attend_decision'
 
 /** Un traitement du compte, tel que `GET /api/jobs` le décrit : léger, sans texte de transcript. */
 export interface Traitement {
   id: string
+  document_id?: string
   nature: string
   statut: StatutTraitement
+  etat_file?: EtatFile
+  position?: number | null
+  titulaire_depuis?: number | null
+  titulaire_titre?: string | null
+  etape_arret?: string | null
+  etapes_faites?: string[]
+  cle_requise?: boolean
+  repli_mistral?: boolean
+  reunion_existante?: { name: string; project_id: string; titre: string } | null
   /** Vrai tant que le créneau de calcul lourd n'est pas obtenu : le traitement n'a pas commencé. */
   en_attente: boolean
+  /** Nature de la tâche qui occupe le créneau, quand l’API la connaît. */
+  en_attente_de?: 'transcription' | 'rapport' | 'indexation' | 'faits' | 'voix' | 'archives' | null
   progression: number
   titre: string
   projet_id: string | null
@@ -289,6 +321,7 @@ export interface JobStatus {
   error: string | null
   error_code?: string | null
   error_params?: Record<string, string | number>
+  en_attente_de?: Traitement['en_attente_de']
 }
 
 async function j<T>(r: Response): Promise<T> {
@@ -414,6 +447,44 @@ export async function setReglagesTraitement(reglages: ReglagesTraitement): Promi
   return r.ok ? (r.json() as Promise<{ reglages: ReglagesTraitement }>) : refus(r)
 }
 
+export async function retenirReglagesTranscription(reglages: {
+  langue: string
+  sensibilite?: string
+}): Promise<void> {
+  const r = await fetch('/api/compte/reglages-traitement', {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(reglages),
+  })
+  if (!r.ok) await refus(r)
+}
+
+export interface ServicesCompte {
+  transcription: MoteurTranscription
+  compte_rendu: string
+  assistant: string
+  transcription_effective: MoteurTranscription
+  assistant_effectif: string
+  mistral_transcription_pret: boolean
+}
+
+export type MoteurTranscription = 'whisper' | 'cohere' | 'mistral'
+
+export type ChoixServices = Pick<ServicesCompte, 'transcription' | 'compte_rendu' | 'assistant'>
+
+export function getServices(destination?: string, sensibilite?: string): Promise<ServicesCompte> {
+  const parametres = new URLSearchParams()
+  if (destination) parametres.set('destination_project_id', destination)
+  if (sensibilite) parametres.set('sensitivity_level', sensibilite)
+  const query = parametres.toString()
+  return fetch(`/api/compte/services${query ? '?' + query : ''}`).then(j<ServicesCompte>)
+}
+
+export async function setServices(choix: Partial<ChoixServices>): Promise<ServicesCompte> {
+  const r = await fetch('/api/compte/services', {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(choix),
+  })
+  return r.ok ? (r.json() as Promise<ServicesCompte>) : refus(r)
+}
+
 export async function changerActivation(identifiant: string, actif: boolean): Promise<void> {
   const action = actif ? 'reactivation' : 'desactivation'
   const r = await postJson(`/api/admin/utilisateurs/${encodeURIComponent(identifiant)}/${action}`, {})
@@ -537,6 +608,7 @@ export interface RagSource {
   project: string | null
 }
 export interface RagAnswer {
+  assistant_effectif?: string
   answer: string
   sources: RagSource[]
   /** Passages ultra-confidentiels gardés hors de l'envoi au fournisseur cloud. */
@@ -548,11 +620,11 @@ export type RagScope =
   | { mode: 'all' }
   | { mode: 'shared'; project_id?: string }
 
-export const ask = (question: string, scope: RagScope, fournisseur: string = FOURNISSEUR_LOCAL_DE_REPLI) =>
+export const ask = (question: string, scope: RagScope, fournisseur?: string, serviceDuCompte?: boolean) =>
   fetch('/api/ask', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question, scope, llm_provider: fournisseur }),
+    body: JSON.stringify({ question, scope, llm_provider: fournisseur, service_du_compte: serviceDuCompte || undefined }),
   }).then(leverModeleGratuit).then(async (r) => {
     if (r.ok) return r.json() as Promise<RagAnswer>
     // La phrase du serveur, sans l'enveloppe HTTP ; avec son code quand le serveur en donne un (un quota atteint).
@@ -807,22 +879,6 @@ export const downloadUrl = (name: string, viewScope: string) =>
 export const audioUrl = (name: string, viewScope: string) =>
   withViewScope(`/api/transcript/${encodeURIComponent(name)}/audio`, viewScope)
 
-export interface ReportResult {
-  name: string
-  content: string
-  genre: string
-}
-
-/** `provider` : imposé par l'appelant (un document ultra-confidentiel reste local),
- * sinon le fournisseur choisi dans l'interface. */
-export const makeReport = (name: string, viewScope: string, provider?: string) =>
-  fetch(withViewScope(`/api/transcript/${encodeURIComponent(name)}/report`, viewScope), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ llm_provider: provider || FOURNISSEUR_LOCAL_DE_REPLI }),
-  })
-    .then(j<ReportResult>)
-
 /** Régénère un compte rendu comme un TRAITEMENT suivi (vue des traitements, indicateur) ; rend son identifiant.
  * La nouvelle version s'ajoute aux existantes. Les refus (403 règle d'envoi, 429 trop de travail) sont des
  * erreurs `HTTP <statut>: …`, lues par l'appelant. */
@@ -834,6 +890,11 @@ export const lancerCompteRendu = (name: string, viewScope: string, provider: str
   }).then(leverModeleGratuit).then(j<{ job_id: string }>)
 
 // ---- Voix (signature vocale) ----
+export const lancerRelanceVoix = (name: string, viewScope: string) =>
+  fetch(withViewScope(`/api/transcript/${encodeURIComponent(name)}/speakers/jobs`, viewScope), {
+    method: 'POST',
+  }).then(j<{ job_id: string }>)
+
 export interface VoiceOccurrence {
   name: string
   document_id: string | null
@@ -944,6 +1005,24 @@ export class ErreurAvecCode extends Error {
   }
 }
 
+type ParametresErreur = Readonly<Record<string, string | number>>
+
+function lireCorpsErreur(brut: string): { code: string | null; detail: string | null; params: ParametresErreur } {
+  try {
+    const corps = JSON.parse(brut) as { detail?: unknown; code?: unknown; params?: unknown } | null
+    const params = corps?.params
+    return {
+      code: typeof corps?.code === 'string' ? corps.code : null,
+      detail: typeof corps?.detail === 'string' ? corps.detail : null,
+      params: params && typeof params === 'object' && !Array.isArray(params)
+        ? Object.fromEntries(Object.entries(params).filter(([, valeur]) => typeof valeur === 'number' || typeof valeur === 'string'))
+        : {},
+    }
+  } catch {
+    return { code: null, detail: null, params: {} }
+  }
+}
+
 /**
  * Une réponse en erreur lue par `j` : le message reste `HTTP <statut>: <corps>` (des écrans lisent le statut dans ce texte, la
  * régénération par exemple), et le statut, le code et la phrase du serveur se lisent sans analyser ce texte. Le nom reste `Error` :
@@ -953,19 +1032,15 @@ export class ErreurHttp extends Error {
   readonly statut: number
   readonly code: string | null
   readonly detail: string | null
+  readonly params: ParametresErreur
 
   constructor(statut: number, brut: string) {
     super(`HTTP ${statut}: ${brut}`)
     this.statut = statut
-    let code: string | null = null
-    let detail: string | null = null
-    try {
-      const corps = JSON.parse(brut) as { detail?: unknown; code?: unknown } | null
-      if (typeof corps?.code === 'string') code = corps.code
-      if (typeof corps?.detail === 'string') detail = corps.detail
-    } catch { /* corps vide ou non JSON : ni code ni phrase */ }
+    const { code, detail, params } = lireCorpsErreur(brut)
     this.code = code
     this.detail = detail
+    this.params = params
   }
 }
 
@@ -991,13 +1066,21 @@ export class DoublonError extends Error {
   }
 }
 
+export interface DoublonTermine {
+  jobId: string
+  nomDocument: string
+  projectId: string
+  titre: string
+}
+
 export async function submitTranscribe(
   file: File,
   opts: TranscribeOptions,
-): Promise<string> {
+): Promise<string | DoublonTermine> {
   const fd = new FormData()
   fd.append('file', file)
-  fd.append('engine', opts.engine)
+  if (opts.engine !== undefined) fd.append('engine', opts.engine)
+  if (opts.audioSurCeMac) fd.append('audio_sur_ce_mac', 'true')
   fd.append('language', opts.language)
   if (opts.mistralApiKey) {
     fd.append('mistral_api_key', opts.mistralApiKey)
@@ -1006,12 +1089,13 @@ export async function submitTranscribe(
     fd.append('llm_provider', opts.llm_provider)
   }
   fd.append('diarize', String(opts.diarize))
-  fd.append('profile', String(opts.profile))
-  fd.append('report_on', String(opts.report_on ?? true))
+  if (opts.profile !== undefined) fd.append('profile', String(opts.profile))
+  if (opts.report_on !== undefined) fd.append('report_on', String(opts.report_on))
   fd.append('timestamps', String(opts.timestamps))
   if (opts.sensitivity) {
     fd.append('sensitivity_level', opts.sensitivity)
   }
+  fd.append('verifier_doublon_termine', 'true')
   fd.append('destination_project_id', opts.destinationProjectId)
   const reponse = await fetch('/api/transcribe', { method: 'POST', body: fd })
   await leverModeleGratuit(reponse)
@@ -1024,8 +1108,25 @@ export async function submitTranscribe(
   // Tout autre refus AVANT le démarrage (400, 403 du nuage, 413, 422, 429...) : une erreur typée qui porte la phrase du
   // serveur. Ni la session expirée (401) ni une panne (5xx) : celles-là gardent leur comportement d'avant.
   if (!reponse.ok && reponse.status >= 400 && reponse.status < 500 && reponse.status !== 401) throw await refusDEnvoi(reponse)
-  const { job_id } = await j<{ job_id: string }>(reponse)
+  const { job_id, reunion_existante } = await j<{
+    job_id: string
+    reunion_existante?: { name: string; project_id: string; titre: string }
+  }>(reponse)
+  if (reunion_existante) {
+    return { jobId: job_id, nomDocument: reunion_existante.name, projectId: reunion_existante.project_id,
+      titre: reunion_existante.titre }
+  }
   return job_id
+}
+
+export async function deciderEnvoi(jobId: string, ajouter: boolean): Promise<string> {
+  const reponse = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/upload-decision`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ajouter }),
+  })
+  if (!reponse.ok && reponse.status >= 400 && reponse.status < 500 && reponse.status !== 401) throw await refusDEnvoi(reponse)
+  return (await j<{ job_id: string }>(reponse)).job_id
 }
 
 /**
@@ -1037,26 +1138,22 @@ export class EnvoiRefuseError extends Error {
   readonly detail: string | null
   /** Le code stable du refus quand le serveur en donne un, sinon `null`. */
   readonly code: string | null
+  readonly params: ParametresErreur
 
-  constructor(statut: number, detail: string | null, brut: string, code: string | null = null) {
+  constructor(statut: number, detail: string | null, brut: string, code: string | null = null, params: ParametresErreur = {}) {
     super(`HTTP ${statut}: ${brut}`)
     this.name = 'EnvoiRefuseError'
     this.statut = statut
     this.detail = detail
     this.code = code
+    this.params = params
   }
 }
 
 async function refusDEnvoi(reponse: Response): Promise<EnvoiRefuseError> {
   const brut = await reponse.text().catch(() => '')
-  let detail: string | null = null
-  let code: string | null = null
-  try {
-    const corps = JSON.parse(brut) as { detail?: unknown; code?: unknown } | null
-    if (typeof corps?.detail === 'string' && corps.detail.trim()) detail = corps.detail
-    if (typeof corps?.code === 'string') code = corps.code
-  } catch { /* corps vide ou non JSON : pas de phrase */ }
-  return new EnvoiRefuseError(reponse.status, detail, brut, code)
+  const { code, detail, params } = lireCorpsErreur(brut)
+  return new EnvoiRefuseError(reponse.status, detail?.trim() ? detail : null, brut, code, params)
 }
 
 /** Pourquoi une annulation n'a pas eu lieu : le traitement a obtenu sa place entre-temps (`impossible`), ou le serveur l'a oublié. */
@@ -1081,6 +1178,21 @@ export async function annulerTraitement(jobId: string): Promise<void> {
     if (corps?.code === 'job.cancel.impossible') throw new AnnulationError('impossible', corps.statut ?? '')
   }
   await j<unknown>(reponse)
+}
+
+export async function relancerTraitement(jobId: string, cle?: string): Promise<void> {
+  const reponse = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/restart`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mistral_api_key: cle }),
+  })
+  await j<unknown>(reponse)
+}
+
+export async function abandonnerTraitement(jobId: string): Promise<void> {
+  await j<unknown>(await fetch(`/api/jobs/${encodeURIComponent(jobId)}/abandon`, { method: 'POST' }))
+}
+
+export async function supprimerFichierTraitement(jobId: string): Promise<void> {
+  await j<unknown>(await fetch(`/api/jobs/${encodeURIComponent(jobId)}/file`, { method: 'DELETE' }))
 }
 
 export const getJobStatus = (jobId: string) =>
@@ -1199,6 +1311,8 @@ export interface Partage {
   cree_le: string
   /** Nom du projet, ou titre de la réunion ; nul si la cible a disparu. */
   nom: string | null
+  /** Type du projet partagé, absent pour un partage de réunion. */
+  genre?: string | null
 }
 
 export interface Partages {

@@ -1,8 +1,8 @@
 ## Local ou en ligne, au choix
 
-Par défaut, tout tourne sur le Mac : Whisper pour la transcription et un modèle de langage MLX local pour les comptes rendus et l'Assistant. La recherche sémantique utilise toujours un modèle d'embeddings local.
+Cohere transcrit en local par défaut. Whisper est un autre choix local. Inkling rédige les comptes rendus en local. L’Assistant utilise un modèle MLX local par défaut et la recherche sémantique utilise un modèle d’embeddings local.
 
-Un modèle en ligne peut s'ajouter au besoin : Mistral, OpenAI, Anthropic, OpenRouter ou Groq, ou tout autre service au format OpenAI par le fournisseur `compatible`. Mistral peut aussi transcrire, avec Voxtral.
+Le compte rendu se génère à la demande depuis la réunion. Parmi les services en ligne figurent OVHcloud AI Endpoints, Mistral, OpenAI, Anthropic, OpenRouter, Groq et les services au format OpenAI via le fournisseur `compatible`. Les réglages permettent aussi d’activer la transcription en ligne avec Mistral.
 
 Les deux se combinent selon la sensibilité de chaque réunion. Un document étiqueté ultra-confidentiel ne part vers aucun fournisseur en ligne, sauf si son propriétaire l'autorise pour son compte. Détails : [docs/local-et-en-ligne.md](docs/local-et-en-ligne.md).
 

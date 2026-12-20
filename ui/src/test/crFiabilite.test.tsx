@@ -1,9 +1,11 @@
+// Le test ne réinitialise que les appels encore disponibles dans l’API.
+// Le simulacre de rédaction synchrone n’est utilisé par aucun scénario de fiabilité.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 
 import type { AppConfig, LibraryItem } from '../api'
-import { getTranscript, makeReport, streamJob, submitTranscribe } from '../api'
+import { getCloudUltra, getConfig, getTranscript, streamJob, submitTranscribe } from '../api'
 import { MeetingView } from '../components/MeetingView'
 import { TranscribePanel } from '../components/TranscribePanel'
 import { TranscriptReader } from '../components/TranscriptReader'
@@ -13,7 +15,8 @@ vi.mock('../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api')>()
   return {
     ...actual,
-    submitTranscribe: vi.fn(), streamJob: vi.fn(), getTranscript: vi.fn(), makeReport: vi.fn(),
+    submitTranscribe: vi.fn(), streamJob: vi.fn(), getTranscript: vi.fn(),
+    getCloudUltra: vi.fn(), getConfig: vi.fn(),
   }
 })
 
@@ -28,28 +31,24 @@ beforeEach(() => {
   vi.mocked(submitTranscribe).mockReset().mockResolvedValue('job-1')
   vi.mocked(streamJob).mockReset().mockImplementation(() => vi.fn())
   vi.mocked(getTranscript).mockReset()
-  vi.mocked(makeReport).mockReset()
+  vi.mocked(getConfig).mockReset().mockResolvedValue(config)
+  vi.mocked(getCloudUltra).mockReset().mockResolvedValue({ autorise: false, modifie_le: null })
 })
 
 // ---------- A1 : l'interface ne propose pas un CR sans horodatage ----------
 
-it('sans horodatages, le compte-rendu automatique n’est pas proposé ni demandé', async () => {
+it('transcrit sans horodatages quand la personne les désactive', async () => {
   const user = userEvent.setup()
   const { container } = render(<TranscribePanel config={config} onCompleted={vi.fn()} />)
   fireEvent.change(container.querySelector('input[type="file"]') as HTMLInputElement,
                    { target: { files: [new File(['a'], 'a.mp3', { type: 'audio/mpeg' })] } })
-  const cr = screen.getByRole('checkbox', { name: /Compte rendu automatique/ })
-  if (!(cr as HTMLInputElement).checked) await user.click(cr)
-  expect(cr).toBeChecked()
-
+  await user.click(screen.getByText('Paramètres experts'))
   await user.click(screen.getByRole('checkbox', { name: /Horodatages dans le transcript/ }))
-
-  expect(cr).not.toBeChecked()
-  expect(cr).toBeDisabled()
-  expect(screen.getByText('Exige les horodatages (options avancées)')).toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Lancer la transcription' }))
   await waitFor(() => expect(submitTranscribe).toHaveBeenCalled())
-  expect(vi.mocked(submitTranscribe).mock.calls[0][1]).toMatchObject({ report_on: false, timestamps: false })
+  const options = vi.mocked(submitTranscribe).mock.calls[0][1]
+  expect(options).toMatchObject({ timestamps: false })
+  expect(options).not.toHaveProperty('report_on')
 })
 
 it('un transcript sans horodatage ne propose pas de générer un compte-rendu', async () => {
@@ -106,6 +105,18 @@ it('l’onglet Information affiche la cause d’un compte-rendu en échec', asyn
   const panneau = screen.getByRole('tabpanel', { name: 'Informations' })
   expect(await within(panneau).findByText('Compte rendu en échec')).toBeInTheDocument()
   expect(within(panneau).getByRole('note')).toHaveTextContent("Le service LLM (mlx) n'est pas disponible.")
+})
+
+it('l’onglet Information traduit le refus de contexte enregistré et donne l’aide adaptée', async () => {
+  vi.mocked(getTranscript).mockResolvedValue({
+    name: 'r.md', body: 'T', content: 'T', meta: { report_error: 'step.error.contextExceeded' },
+    sensitivity_effective: 'ultra_confidential',
+  })
+  render(<MeetingView reunion={reunion} onBack={vi.fn()} initialTab="info" />)
+  const note = await within(screen.getByRole('tabpanel', { name: 'Informations' })).findByRole('note')
+  expect(note).toHaveTextContent('Réunion trop longue pour être rédigée en local.')
+  expect(note).toHaveTextContent('Elle ne peut pas partir en ligne sans l’accord du propriétaire.')
+  expect(note).not.toHaveTextContent('step.error.contextExceeded')
 })
 
 it('sans échec de compte-rendu, aucune réserve n’est affichée', async () => {

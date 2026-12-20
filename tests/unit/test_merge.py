@@ -120,3 +120,34 @@ def test_no_turns_returns_original_list() -> None:
 
     assert assign_speakers(segments, []) is segments
 
+
+def test_petits_locuteurs_reclasses_par_recouvrement_puis_proximite() -> None:
+    tours = [
+        SpeakerTurn(0, 10, "A"), SpeakerTurn(10, 15, "PETITE"),
+        SpeakerTurn(14, 220, "A"), SpeakerTurn(220, 500, "B"),
+        SpeakerTurn(515, 516, "PETITE"), SpeakerTurn(531, 532, "PETITE"),
+    ]
+    phrases = [
+        Segment(1, 2, "Voix A"), Segment(10, 15, "Recouvrement avec A"),
+        Segment(230, 231, "Voix B"), Segment(502, 503, "Déjà sans voix"),
+        Segment(515, 516, "À quinze secondes de B"), Segment(531, 532, "Trop loin"),
+    ]
+
+    etiquetees, correspondance = merge_speakers(phrases, tours)
+
+    assert correspondance == {"A": "Speaker 1", "B": "Speaker 2"}
+    assert [s.speaker for s in etiquetees] == ["Speaker 1", "Speaker 1", "Speaker 2", None, "Speaker 2", None]
+    assert [(s.start, s.end, s.text) for s in etiquetees] == [(s.start, s.end, s.text) for s in phrases]
+
+
+@pytest.mark.parametrize(("duree_autre", "duree_voix"), [(4000, 60), (4000, 61), (490, 10), (490, 11)])
+def test_une_voix_est_gardee_des_que_l_un_des_deux_seuils_est_atteint(duree_autre, duree_voix) -> None:
+    fin = duree_autre + duree_voix
+    tours = [SpeakerTurn(0, duree_autre, "A"), SpeakerTurn(duree_autre, fin, "B")]
+    phrases = [Segment(0, duree_autre, "Voix A"), Segment(duree_autre, fin, "Voix B")]
+
+    etiquetees, correspondance = merge_speakers(phrases, tours)
+
+    assert correspondance == {"A": "Speaker 1", "B": "Speaker 2"}
+    assert [s.speaker for s in etiquetees] == ["Speaker 1", "Speaker 2"]
+

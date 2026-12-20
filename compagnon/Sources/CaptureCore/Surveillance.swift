@@ -183,4 +183,28 @@ public enum NomCapture {
         return String(format: "%@-%04d-%02d-%02d-%02dh%02d%02d.wav", visio ? "visio" : "replay",
                       c.year ?? 0, c.month ?? 0, c.day ?? 0, c.hour ?? 0, c.minute ?? 0, c.second ?? 0)
     }
+
+    /// La date dans le nom est une heure locale. UTC permet de relire ses composantes sans les convertir.
+    static func modeEtDebut(_ fichier: String, fuseau: TimeZone = .gmt) -> (visio: Bool, debut: Date)? {
+        let nom = (fichier as NSString).deletingPathExtension
+        let parties = nom.split(separator: "-", maxSplits: 1)
+        guard parties.count == 2, parties[0] == "visio" || parties[0] == "replay" else { return nil }
+        let visio = parties[0] == "visio"
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.calendar = Calendar(identifier: .gregorian)
+        format.timeZone = fuseau
+        format.dateFormat = "yyyy-MM-dd-HH'h'mmss"
+        guard let debut = format.date(from: String(parties[1])),
+              self.fichier(visio: visio, debut: debut, fuseau: fuseau) == fichier else { return nil }
+        return (visio, debut)
+    }
+
+    public static func fichierAvecExtension(_ titre: String) -> String {
+        titre.hasSuffix(".wav") ? titre : titre + ".wav"
+    }
+
+    public static func date(_ nom: String, fuseau: TimeZone = .current) -> Date? {
+        modeEtDebut(fichierAvecExtension(nom), fuseau: fuseau)?.debut
+    }
 }

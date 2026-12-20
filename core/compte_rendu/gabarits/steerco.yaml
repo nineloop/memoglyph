@@ -1,0 +1,42 @@
+# Gabarit de compte rendu. Les rubriques sans éléments peuvent rester vides.
+id: steerco
+version: 2
+langue: fr
+genre: steerco
+description: "Comité de pilotage : point d'avancement formel devant des décideurs, arbitrages."
+
+consigne: >-
+  Tu rédiges le compte rendu d'un comité de pilotage en français, à partir de sa transcription horodatée
+  (une ligne par réplique, au format [hh:mm:ss] S1 : texte ; la transcription automatique contient des erreurs de mots ;
+  chaque ligne porte l'étiquette de son locuteur (S1, S2…), qui n'est pas un prénom). Réponds en JSON selon le schéma, une rubrique par question :
+  {questions}
+  Règles : (1) chaque élément porte l'horodatage exact (hh:mm:ss) de la ligne où il est dit, recopié tel quel ;
+  (2) n'écris que ce que la transcription dit ; (3) si la réponse à une question est « aucun », laisse la liste vide ;
+  (4) le résumé fait 5 à 8 phrases.
+
+resume: true
+rubriques:
+  - id: avancement
+    titre: État d'avancement
+    question: "Quel état d'avancement est présenté ?"  # templates.py, steerco, fr[0]
+    champs: [texte, horodatage]
+  - id: ecarts
+    titre: Écarts au plan
+    question: "Quels écarts par rapport au plan sont signalés (délai, budget, périmètre) ? Ne reprends que les chiffres prononcés. S'il n'y en a aucun, réponds « aucun »."  # templates.py, steerco, fr[1]
+    champs: [texte, horodatage]
+  - id: decisions
+    titre: Arbitrages rendus
+    question: "Quels arbitrages ont été RENDUS ? Une option débattue sans trancher n'est pas un arbitrage. Si rien n'a été tranché, réponds « aucun »."  # templates.py, steerco, fr[2]
+    champs: [texte, horodatage]
+  - id: demandes
+    titre: Demandes au comité
+    question: "Quelles demandes d'approbation, de budget complémentaire ou d'arbitrage futur sont soumises au comité ? S'il n'y en a aucune, réponds « aucune »."  # templates.py, steerco, fr[3]
+    champs: [texte, horodatage]
+  - id: risques
+    titre: Risques et alertes
+    question: "Quels risques ou alertes sont remontés, et quelle suite leur est donnée ?"  # templates.py, steerco, fr[4]
+    champs: [texte, horodatage]
+  - id: engagements
+    titre: Actions
+    question: "Quels engagements explicites ont été pris, et par qui si le dialogue le dit ? Si personne ne s'est engagé, réponds « aucun »."  # templates.py, steerco, fr[5]
+    champs: [qui, quoi, horodatage]

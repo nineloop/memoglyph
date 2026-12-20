@@ -406,7 +406,8 @@ def test_attribution_du_corpus_dans_chaque_readme_qui_affiche_une_capture(publie
     assert readme.attribution_manquante(texte) == [], f"{nom} : attribution du corpus incomplète"
 
 
-CINQ_COMMANDES = ["brew install uv ffmpeg", "uv sync --locked", "npm --prefix ui ci", "cp .env.example .env", "./start.sh"]
+CINQ_COMMANDES = ["brew install uv ffmpeg", "uv sync --locked --group diar", "npm --prefix ui ci",
+                  "cp .env.example .env", "./start.sh"]
 
 
 def test_les_cinq_commandes_et_l_adresse_sont_avant_la_ligne_80(publie) -> None:

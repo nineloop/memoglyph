@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { Icon } from './Icon'
 import { createPortal } from 'react-dom'
 
 import { changerActivation, creerCompte, listerComptes, type Compte } from '../api'
@@ -113,7 +114,7 @@ export function BoutonComptes() {
   return (
     <>
       <button type="button" className="chip auth-logout" onClick={() => setOuvert(true)}>
-        {t('accounts.open')}
+        <Icon name="settings" /> {t('accounts.open')}
       </button>
       {/* Rendu dans `document.body` : la barre du haut crée un contexte
           d'empilement qui piégerait un calque en position fixe. */}

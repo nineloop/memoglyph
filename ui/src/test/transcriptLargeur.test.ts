@@ -84,21 +84,20 @@ describe('les éléments collants de la vue d\'une réunion s\'empilent sans se 
   const hauteurLecteur = 56   // marge 10 + ligne de contrôle ≈ 36 + bordures ; mesuré sur la démo
 
   it('le lecteur est collé sous les onglets (bureau)', () => {
-    const hautOnglets = px(/\.meeting-tabs\s*\{[^}]*position:\s*sticky;\s*top:\s*(\d+)px/)
-    const hautLecteur = px(/\.meeting-workspace \.transcript-reader \.player\s*\{[^}]*top:\s*(\d+)px/)
-    expect(hautLecteur).toBeGreaterThanOrEqual(hautOnglets + hauteurOnglets)
+    expect(css).toMatch(/\.meeting-tabs\s*\{[^}]*top:\s*var\(--hauteur-tete\)/)
+    const hautLecteur = px(/\.meeting-workspace \.transcript-reader \.player\s*\{[^}]*top:\s*calc\(var\(--hauteur-tete\) \+ (\d+)px\)/)
+    expect(hautLecteur).toBeGreaterThanOrEqual(hauteurOnglets)
   })
 
   it('le panneau des locuteurs est collé sous le lecteur (bureau)', () => {
-    const hautLecteur = px(/\.meeting-workspace \.transcript-reader \.player\s*\{[^}]*top:\s*(\d+)px/)
-    const hautRail = px(/\.meeting-workspace \.transcript-rail\s*\{[^}]*top:\s*(\d+)px/)
+    const hautLecteur = px(/\.meeting-workspace \.transcript-reader \.player\s*\{[^}]*top:\s*calc\(var\(--hauteur-tete\) \+ (\d+)px\)/)
+    const hautRail = px(/\.meeting-workspace \.transcript-rail\s*\{[^}]*top:\s*calc\(var\(--hauteur-tete\) \+ (\d+)px\)/)
     expect(hautRail).toBeGreaterThanOrEqual(hautLecteur + hauteurLecteur)
   })
 
   it('sur petit écran, les onglets (sur deux lignes) ne collent plus : le lecteur se pose sous la seule barre haute', () => {
     const petit = css.slice(css.indexOf('@media (max-width: 600px)'))
     expect(petit).toMatch(/\.meeting-tabs\s*\{[^}]*position:\s*static/)            // plus collants : rien à recouvrir
-    const hautLecteurMobile = px(/@media[^{]*\{(?:(?!@media)[\s\S])*?\.meeting-workspace \.transcript-reader \.player\s*\{\s*top:\s*(\d+)px/)
-    expect(hautLecteurMobile).toBeGreaterThanOrEqual(123)                              // la barre haute mesurée à 390 px
+    expect(petit).toMatch(/\.meeting-workspace \.transcript-reader \.player\s*\{\s*top:\s*var\(--hauteur-tete\)/)
   })
 })

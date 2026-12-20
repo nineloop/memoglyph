@@ -18,10 +18,12 @@ sont simulés. Le réglage est celui du PROPRIÉTAIRE du projet, jamais celui de
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from contextlib import closing
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -29,9 +31,11 @@ from api import auth
 from api import main as api_main
 from api import mcp
 from api.jobs import JobManager
-from core import docid, ecl, library, llm, pipeline, projects, semantic, sensitivity
+from core import compte_rendu, config, docid, ecl, library, llm, pipeline, projects, semantic, sensitivity
 from core.config import EMBED_DIM
 from core.stt_base import Segment, Transcript
+from tests.compte_rendu.donnees import reponse_structuree
+from tests.integration.test_regeneration_job import resultat_compte_rendu
 
 pytestmark = [pytest.mark.integration, pytest.mark.sans_session]
 
@@ -78,6 +82,8 @@ class FauxMoteur:
 
     def chat_json(self, system, user, **options):
         self.requetes.append((self.name, f"{system}\n{user}\n{options!r}"))
+        if self.name in ("mlx", "inkling") and (reponse := reponse_structuree(options.get("schema"))) is not None:
+            return reponse
         return {"units": [{"kind": "fact", "text": "Le rachat est validé.", "start": "00:00:01"}],
                 "assignments": [], "sentences": [], "sections": [], "thesis": {}, "tensions": [],
                 "faits": [], "conversation": {"type": "réunion", "summary": "s", "topics": []},
@@ -118,7 +124,8 @@ def chaine(isolated_stores, tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline.config, "load_env", lambda: None)
     wav = tmp_path / "audio.wav"
     wav.write_bytes(b"wav")
-    for fonction, valeur in (("validate_input", None), ("probe_duration", 2.0), ("to_wav16k", wav),
+    monkeypatch.setattr(pipeline.media, "probe_duration", lambda path: 2.0 if path == wav else 180.0)
+    for fonction, valeur in (("validate_input", None), ("to_wav16k", wav),
                              ("pcm_sha256", "f" * 64), ("archive_audio", None),
                              ("archive_faithful", None), ("keep_original", None)):
         monkeypatch.setattr(pipeline.media, fonction, lambda *_a, _v=valeur, **_k: _v)
@@ -331,14 +338,42 @@ def test_le_profil_en_cloud_suit_le_reglage_et_le_local_ne_change_pas(chaine) ->
 
 # ---------- Compte rendu, puis compte rendu relancé ----------
 
+# Vérifier les refus avant dépôt, puis la génération, les métadonnées et les traces à la fin du traitement.
+# /report/jobs remplace la réponse synchrone et distingue une révocation pendant le travail d’un refus au dépôt.
 def _cr(chaine, qui: str, nom: str, fournisseur: str):
-    return chaine[qui]["client"].post(f"/api/transcript/{nom}/report",
+    return chaine[qui]["client"].post(f"/api/transcript/{nom}/report/jobs",
                                       params={"view_scope": chaine[qui]["projet"].id},
                                       json={"llm_provider": fournisseur})
 
 
+def _simuler_cr_natif(chaine, monkeypatch, fournisseur, *, revoquer_apres_premier=False) -> None:
+    nom_cle = compte_rendu.fournisseurs.CLES[fournisseur]
+    monkeypatch.setattr(config, nom_cle, "cle-rapport-factice")
+    client = httpx.Client
+
+    def service(requete):
+        chaine["requetes"].append((fournisseur, requete.content.decode()))
+        if revoquer_apres_premier and len(chaine["requetes"]) == 1:
+            alice = auth.verifier_identifiants("alice", MOT_DE_PASSE)
+            auth.regler_cloud_ultra(alice, False)
+            return httpx.Response(400, json={"message": "unsupported schema pattern"})
+        corps = json.loads(requete.content)
+        if fournisseur == "anthropic":
+            donnees = reponse_structuree(corps["output_config"]["format"]["schema"])
+            return httpx.Response(200, json={"model": corps["model"], "stop_reason": "end_turn",
+                                             "content": [{"type": "text", "text": json.dumps(donnees)}]})
+        donnees = reponse_structuree(corps["response_format"]["json_schema"]["schema"])
+        return httpx.Response(200, json={"model": corps["model"], "choices": [
+            {"finish_reason": "stop", "message": {"content": json.dumps(donnees)}},
+        ]})
+
+    monkeypatch.setattr(compte_rendu.fournisseurs.httpx, "Client",
+                        lambda **options: client(transport=httpx.MockTransport(service), **options))
+
+
 @pytest.mark.parametrize("fournisseur", CLOUD)
-def test_le_cr_en_cloud_suit_le_reglage_du_proprietaire(chaine, caplog, fournisseur) -> None:
+def test_le_cr_en_cloud_suit_le_reglage_du_proprietaire(chaine, caplog, fournisseur, monkeypatch) -> None:
+    _simuler_cr_natif(chaine, monkeypatch, fournisseur)
     doc = _ecrire(chaine, "alice", "rachat.md")
     _ecrire(chaine, "bruno", "moule.md")
     _indexer()
@@ -347,21 +382,22 @@ def test_le_cr_en_cloud_suit_le_reglage_du_proprietaire(chaine, caplog, fourniss
     assert chaine["requetes"] == []
 
     _autoriser(chaine, "alice")
+    alice = chaine["alice"]["client"]
     with caplog.at_level("INFO", logger="memoglyph.envoi"):
-        reponse = _cr(chaine, "alice", "rachat.md", fournisseur)
+        resultat = resultat_compte_rendu(alice, _cr(chaine, "alice", "rachat.md", fournisseur))
         # Relancé : une seconde version, même règle, même trace.
-        relance = _cr(chaine, "alice", "rachat.md", fournisseur)
+        relance = resultat_compte_rendu(alice, _cr(chaine, "alice", "rachat.md", fournisseur))
 
-    assert reponse.status_code == 200, reponse.text
-    assert relance.status_code == 200, relance.text
+    assert resultat["name"] != relance["name"]
+    assert len(chaine["requetes"]) == 2
     assert _envoye(chaine, SECRET) and {n for n, _r in chaine["requetes"]} == {fournisseur}
-    for cr in (reponse.json(), relance.json()):
+    for cr in (resultat, relance):
         meta = library.get_transcript(cr["name"])["meta"]
         assert meta["envoi_ultra_autorise"] is True and meta["sensitivity"] == "ultra_confidential"
     assert _executions(chaine).count(("report", 1)) == 2
     lignes = _lignes(caplog)
     assert len(lignes) == 2 and all(doc["id"] in ligne and "compte=alice" in ligne for ligne in lignes)
-    assert not any(SECRET in ligne or "rachat.md" in ligne for ligne in lignes)
+    assert not any(SECRET in ligne or "rachat.md" in ligne or "cle-rapport-factice" in ligne for ligne in lignes)
     # Bruno, sans réglage, reste refusé pour son propre ultra-confidentiel.
     assert _cr(chaine, "bruno", "moule.md", fournisseur).status_code == 403
 
@@ -370,28 +406,44 @@ def test_le_cr_local_ne_change_pas_et_ne_laisse_aucune_trace_d_envoi(chaine, mon
     _ecrire(chaine, "alice", "rachat.md")
     _indexer()
     monkeypatch.setitem(llm.MOTEURS, "mlx", FauxMoteur("mlx", chaine["requetes"]))
+    monkeypatch.setitem(llm.MOTEURS, "inkling", FauxMoteur("inkling", chaine["requetes"]))  # le compte rendu local
     reponse = _cr(chaine, "alice", "rachat.md", "mlx")
-    assert reponse.status_code == 200, reponse.text
-    assert "envoi_ultra_autorise" not in library.get_transcript(reponse.json()["name"])["meta"]
+    resultat = resultat_compte_rendu(chaine["alice"]["client"], reponse)
+    assert "envoi_ultra_autorise" not in library.get_transcript(resultat["name"])["meta"]
     assert ("report", 0) in _executions(chaine)
 
 
-def test_desactiver_pendant_un_cr_arrete_l_appel_suivant(chaine) -> None:
+def test_desactiver_pendant_un_cr_arrete_l_appel_suivant(chaine, monkeypatch) -> None:
     _ecrire(chaine, "alice", "rachat.md")
     _indexer()
     _autoriser(chaine, "alice")
-    moteur = llm.MOTEURS["openai"]
-    repondre = moteur.chat_json
-
-    def puis_desactiver(system, user, **options):
-        auth.regler_cloud_ultra(auth.verifier_identifiants("alice", MOT_DE_PASSE), False)
-        return repondre(system, user, **options)
-
-    moteur.chat_json = puis_desactiver
+    _simuler_cr_natif(chaine, monkeypatch, "openai", revoquer_apres_premier=True)
     reponse = _cr(chaine, "alice", "rachat.md", "openai")
-    assert reponse.status_code == 403 and reponse.json()["detail"] == sensitivity.REFUS_CLOUD
+    assert reponse.status_code == 200, reponse.text
+    etat = _attendre(chaine["alice"]["client"], reponse.json()["job_id"])
+    assert etat["status"] == "error" and etat["error_code"] == "step.error.sendRefused"
+    assert etat["error"] == sensitivity.REFUS_CLOUD
     assert len(chaine["requetes"]) == 1, "un seul appel est parti avant la désactivation"
     assert not [d for d in library.list_transcripts() if d.get("type") == "report"]
+
+
+def test_ovh_est_configurable_pour_le_seul_compte_rendu(chaine, monkeypatch) -> None:
+    alice = chaine["alice"]["client"]
+    monkeypatch.setattr(config, "OVH_CHAT_MODEL", "")
+    assert alice.get("/api/config").json()["ovh_compte_rendu"] is None
+
+    monkeypatch.setattr(config, "OVH_CHAT_MODEL", "modele-ovh-explicite")
+    _simuler_cr_natif(chaine, monkeypatch, "ovh")
+    publie = alice.get("/api/config").json()
+    assert publie["ovh_compte_rendu"] == {"modele": "modele-ovh-explicite", "pret": True}
+    for catalogue in ("llm_providers", "llm_models", "llm_etats"):
+        assert "ovh" not in publie[catalogue]
+
+    _ecrire(chaine, "alice", "ovh.md", sensibilite="standard")
+    _indexer()
+    resultat_compte_rendu(alice, _cr(chaine, "alice", "ovh.md", "ovh"))
+    [(fournisseur, corps)] = chaine["requetes"]
+    assert fournisseur == "ovh" and json.loads(corps)["model"] == "modele-ovh-explicite"
 
 
 # ---------- Faits (relance de l'ECL) ----------
@@ -514,7 +566,9 @@ def test_reglage_actif_le_partage_l_ultra_et_q16_sont_inchanges(chaine) -> None:
     assert [s["name"] for s in corps["sources"]] == ["point.md"]
     assert not _envoye(chaine, SECRET) and not _envoye(chaine, "SOEUR-SECRET")
     # Bruno ne relance rien chez Alice, ni CR ni faits : 404, hors de sa portée d'écriture.
-    assert bruno.post("/api/transcript/point.md/report", params={"view_scope": "shared"},
+    # Le dépôt du traitement conserve le refus d’écriture dans la portée partagée.
+    # Le test poste sur l’unique route de rédaction conservée.
+    assert bruno.post("/api/transcript/point.md/report/jobs", params={"view_scope": "shared"},
                       json={"llm_provider": "openai"}).status_code == 404
     assert bruno.post(f"/api/meetings/{ouvert['reunion']}/ecl", params={"view_scope": "shared"},
                       json={"provider": "openai"}).status_code == 404
@@ -620,3 +674,24 @@ def test_une_base_d_usage_existante_recoit_la_colonne_a_zero(tmp_path) -> None:
     with closing(sqlite3.connect(ancienne)) as conn:
         lignes = dict(conn.execute("SELECT execution_id, envoi_ultra_autorise FROM execution"))
     assert lignes == {"ANCIENNE": 0, tampon.execution_id: 1}
+
+
+# ---------- Garde sur la langue : la langue retenue dans le compte ----------
+
+def test_la_langue_retenue_du_compte_sert_de_secours_a_la_garde_sur_la_langue(chaine) -> None:
+    """Le dernier recours de la garde (`core/langue_parole.py`) est la langue retenue dans le compte qui
+    transcrit, transmise au seul moteur qui la lit ; un compte sans langue retenue n'en transmet aucune."""
+    moteur, recues = chaine["moteurs_stt"]["whisper"], []
+    transcrire = moteur.transcribe
+    moteur.garde_langue = True
+    moteur.transcribe = lambda wav, progress=None, **k: (recues.append(k.get("langue_secours")),
+                                                         transcrire(wav, progress=progress))[1]
+    assert chaine["alice"]["client"].put("/api/compte/reglages-traitement",
+                                         json={"fournisseur": "mlx", "langue": "de", "resultats": {
+                                             "compte_rendu": False, "titre_resume": False,
+                                             "locuteurs": False}}).status_code == 200
+    for qui in ("alice", "bruno"):
+        reponse = _transcrire(chaine, qui, engine="whisper")
+        assert reponse.status_code == 200, reponse.text
+        assert _attendre(chaine[qui]["client"], reponse.json()["job_id"])["status"] == "done"
+    assert recues == ["de", None]

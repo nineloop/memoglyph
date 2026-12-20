@@ -1,21 +1,22 @@
 import { useContext, useEffect, useId, useRef, useState } from 'react'
-import { AnnulationError, annulerTraitement } from '../api'
+import { AnnulationError, ErreurHttp, abandonnerTraitement, annulerTraitement, deciderEnvoi, relancerTraitement, supprimerFichierTraitement } from '../api'
 import type { ListeTraitements, Traitement } from '../api'
 import { traduireEtape } from '../lib/i18n'
+import { phraseDErreur } from '../lib/erreurs'
 import type { MessageKey } from '../lib/messages'
 import { useLang } from '../lib/langContext'
 import { useConfirmer } from '../design/Confirmation'
 import { SessionContext } from '../lib/sessionContext'
 import { DetailTechnique } from './DetailTechnique'
 import { libelleProjet } from '../lib/libelleProjet'
-import { annulable, etatAffiche, separer, valeurDepuis } from '../lib/traitements'
+import { aReprendre, annulable, etatAffiche, separer, valeurDepuis } from '../lib/traitements'
 import type { EtatAffiche } from '../lib/traitements'
 import { ecrireUrl } from '../lib/urlState'
 import { EtatEchec } from '../design/primitives'
 import { Icon } from './Icon'
 
 /** Les natures qui ont un libellé ; « traitement », la nature générique, n'apprend rien sur une carte. */
-const NATURES_CONNUES = new Set(['transcription', 'compte-rendu', 'faits', 'voix', 'archives'])
+const NATURES_CONNUES = new Set(['transcription', 'compte-rendu', 'faits', 'voix', 'relance-voix', 'archives'])
 import type { IconName } from './Icon'
 
 /** L'état se lit par un LIBELLÉ et par une FORME, jamais par la seule couleur. */
@@ -26,20 +27,26 @@ const ETATS: Record<EtatAffiche, { cle: MessageKey; icone: IconName }> = {
   echec: { cle: 'traitements.state.error', icone: 'alert' },
   // Neutre : un choix de la personne, pas une panne. Une forme (croix) et un libellé, jamais la seule couleur.
   annule: { cle: 'traitements.state.cancelled', icone: 'close' },
+  bloque: { cle: 'traitements.state.blocked', icone: 'alert' },
+  a_reprendre: { cle: 'traitements.state.resume', icone: 'clock' },
+  attend_decision: { cle: 'traitements.state.decision', icone: 'check' },
 }
 
 type Reunion = NonNullable<Traitement['meeting']>
+type ActionFile = 'relancer' | 'abandonner' | 'supprimer' | 'confirmer' | 'ouvrir'
 
-function Ligne({ tr, maintenant, surOuvrirReunion, surAnnuler, annulationEnCours }: {
+function Ligne({ tr, maintenant, surOuvrirReunion, surAnnuler, surAction, annulationEnCours }: {
   tr: Traitement
   maintenant: number
   surOuvrirReunion: (reunion: Reunion) => void
   surAnnuler: (tr: Traitement) => void
+  surAction: (action: ActionFile, tr: Traitement, cle?: string) => Promise<boolean>
   annulationEnCours: boolean
 }) {
   const { t, lang } = useLang()
   // Le détail technique d'un échec n'est pas pour tous : sans session (installation sans compte) on garde la vue de l'administrateur.
   const session = useContext(SessionContext)
+  const [cleFournisseur, setCleFournisseur] = useState('')
   const admin = session?.utilisateur?.admin ?? true
   const etat = etatAffiche(tr)
   const { cle, icone } = ETATS[etat]
@@ -62,6 +69,12 @@ function Ligne({ tr, maintenant, surOuvrirReunion, surAnnuler, annulationEnCours
     depuisTexte,
   ].filter(Boolean)
   const reunion = etat === 'termine' ? tr.meeting : null
+  const reunionExistante = etat === 'attend_decision' ? tr.reunion_existante : null
+  const relancable = Boolean(tr.etat_file && ['a_reprendre', 'bloque', 'annule', 'echec'].includes(etat))
+  const nomEtape = (nom: string | null | undefined) => t(`traitements.stage.${nom || 'unknown'}` as MessageKey)
+  const titulaire = tr.titulaire_depuis == null ? null : valeurDepuis(tr.titulaire_depuis, maintenant)
+  const dureeTitulaire = titulaire && (titulaire.unite === 'now' ? t('traitements.since.now')
+    : t(`traitements.since.${titulaire.unite}` as MessageKey, { n: titulaire.n }))
   // Un échec en UNE phrase ; le détail brut (texte d'exception) va à l'infobulle.
   const messageEchec = etat === 'echec'
     ? (tr.erreur_code
@@ -75,7 +88,24 @@ function Ligne({ tr, maintenant, surOuvrirReunion, surAnnuler, annulationEnCours
         <strong className="traitement-titre">{titre}</strong>
       </div>
       <p className="traitement-details muted small">{details.join(' · ')}</p>
-      {etat === 'en_attente' && <p className="traitement-attente muted small">{t('traitements.waiting.hint')}</p>}
+      {etat === 'termine' && tr.repli_mistral && <p className="small">{t('traitements.transcription.mistralFallback')}</p>}
+      {etat === 'en_attente' && (
+        <p className="traitement-attente muted small">
+          {tr.position != null && <> {t('traitements.queue.position', { n: tr.position })}</>}
+          {tr.titulaire_titre
+            ? <> {t('traitements.queue.after', { titre: tr.titulaire_titre })}</>
+            : (tr.en_attente_de || tr.position == null) && <> {t(tr.en_attente_de ? `traitements.waiting.${tr.en_attente_de}` : 'traitements.waiting.hint')}</>}
+          {dureeTitulaire && <> {t('traitements.queue.activeSince', { duree: dureeTitulaire })}</>}
+        </p>
+      )}
+      {etat === 'a_reprendre' && (
+        <p className="traitement-details muted small">
+          {tr.etapes_faites?.length ? <>{t('traitements.interrupted.finished', { etapes: tr.etapes_faites.map(nomEtape).join(', ') })} </> : null}
+          {t('traitements.interrupted.stage', { etape: nomEtape(tr.etape_arret) })}
+        </p>
+      )}
+      {etat === 'bloque' && <p>{t('traitements.blocked.reason', { etape: nomEtape(tr.etape_arret) })} {t('traitements.file.kept')}</p>}
+      {etat === 'annule' && tr.etat_file && <p>{t('traitements.file.kept')}</p>}
       {etat === 'en_cours' && (
         <div className="traitement-barre" role="progressbar" aria-valuemin={0} aria-valuemax={100}
              aria-valuenow={pct} aria-label={t('traitements.progress', { pct })}>
@@ -94,6 +124,32 @@ function Ligne({ tr, maintenant, surOuvrirReunion, surAnnuler, annulationEnCours
                 aria-label={t('traitements.cancel.aria', { titre })} onClick={() => surAnnuler(tr)}>
           {t('traitements.cancel')}
         </button>
+      )}
+      {relancable && (
+        <div className="traitement-actions">
+          {tr.cle_requise && <label>{t('traitements.queue.key')}
+            <input type="password" autoComplete="off" value={cleFournisseur} onChange={(e) => setCleFournisseur(e.target.value)} />
+          </label>}
+          <button type="button" className="btn" disabled={annulationEnCours || (Boolean(tr.cle_requise) && !cleFournisseur.trim())}
+                  onClick={() => void surAction('relancer', tr, cleFournisseur).then((ok) => { if (ok) setCleFournisseur('') })}>
+            {t('traitements.queue.restart')}
+          </button>
+          {etat === 'a_reprendre' && <button type="button" className="btn" disabled={annulationEnCours}
+                                           onClick={() => void surAction('abandonner', tr)}>{t('traitements.queue.abandon')}</button>}
+          {etat === 'annule' && <button type="button" className="btn danger" disabled={annulationEnCours}
+                                      onClick={() => void surAction('supprimer', tr)}>{t('traitements.queue.delete')}</button>}
+        </div>
+      )}
+      {reunionExistante && (
+        <>
+          <p>{t('transcribe.duplicate.completed', { titre: reunionExistante.titre })}</p>
+          <div className="traitement-actions">
+            <button type="button" className="btn" disabled={annulationEnCours}
+                    onClick={() => void surAction('ouvrir', tr)}>{t('traitements.open')}</button>
+            <button type="button" className="btn" disabled={annulationEnCours}
+                    onClick={() => void surAction('confirmer', tr)}>{t('transcribe.duplicate.reprocess')}</button>
+          </div>
+        </>
       )}
       {reunion && (
         <a className="traitement-ouvrir"
@@ -128,7 +184,7 @@ export function PanneauTraitements({ liste, etat = liste === null ? 'chargement'
   /** Injectable pour les tests ; `POST /api/jobs/{id}/cancel` par défaut. */
   annuler?: (jobId: string) => Promise<void>
 }) {
-  const { t } = useLang()
+  const { t, lang } = useLang()
   const confirmer = useConfirmer()
   const [tout, setTout] = useState(false)
   const [annulation, setAnnulation] = useState<string | null>(null)
@@ -143,6 +199,7 @@ export function PanneauTraitements({ liste, etat = liste === null ? 'chargement'
   const titreRef = useRef<HTMLHeadingElement>(null)
   const now = maintenant ?? Date.now() / 1000
   const { actifs, termines } = separer(liste, tout)
+  const reprises = aReprendre(liste)
   const totalTermines = separer(liste, true).termines.length
   const aPlus = totalTermines > separer(liste, false).termines.length
 
@@ -199,7 +256,60 @@ export function PanneauTraitements({ liste, etat = liste === null ? 'chargement'
     }
   }
 
-  const vide = liste !== null && actifs.length === 0 && termines.length === 0
+  async function surAction(action: ActionFile, tr: Traitement, cle?: string): Promise<boolean> {
+    if (annulation) return false
+    if (action === 'abandonner' || action === 'supprimer') {
+      const supprimer = action === 'supprimer'
+      if (!await confirmer({
+        titre: t(supprimer ? 'traitements.queue.delete' : 'traitements.queue.abandon'),
+        phrase: t(supprimer ? 'traitements.queue.delete.confirm' : 'traitements.queue.abandon.confirm'),
+        libelleAction: t(supprimer ? 'traitements.queue.delete' : 'traitements.queue.abandon'),
+        libelleRefus: t('traitements.cancel.keep'),
+      })) return false
+    }
+    setAnnulation(tr.id)
+    setMessage('')
+    try {
+      switch (action) {
+        case 'relancer':
+          await relancerTraitement(tr.id, cle || undefined)
+          setMessage(t('traitements.queue.restarted'))
+          break
+        case 'abandonner':
+          await abandonnerTraitement(tr.id)
+          setMessage(t('traitements.cancelled.message'))
+          break
+        case 'supprimer':
+          await supprimerFichierTraitement(tr.id)
+          setMessage(t('traitements.queue.deleted'))
+          break
+        case 'confirmer':
+          await deciderEnvoi(tr.id, true)
+          setMessage(t('traitements.queue.restarted'))
+          break
+        case 'ouvrir':
+          await deciderEnvoi(tr.id, false)
+          if (tr.reunion_existante) surOuvrirReunion(tr.reunion_existante)
+          break
+      }
+      rafraichir?.()
+      return true
+    } catch (exc) {
+      const repli = t('traitements.queue.actionFailed')
+      setMessage(exc instanceof ErreurHttp && exc.code === 'audio.too_short' ? phraseDErreur(t, lang, exc, repli) : repli)
+      return false
+    } finally {
+      setAnnulation(null)
+      titreRef.current?.focus()
+    }
+  }
+
+  const lignes = (traitements: Traitement[]) => traitements.map((tr) => (
+    <Ligne key={tr.id} tr={tr} maintenant={now} surOuvrirReunion={surOuvrirReunion}
+           surAnnuler={surAnnuler} surAction={surAction} annulationEnCours={annulation !== null} />
+  ))
+
+  const vide = liste !== null && actifs.length === 0 && termines.length === 0 && reprises.length === 0
   const attente = liste === null && etat !== 'echec'
   const echecInitial = liste === null && etat === 'echec'
   return (
@@ -218,22 +328,23 @@ export function PanneauTraitements({ liste, etat = liste === null ? 'chargement'
       {attente && <p className="muted" role="status">{t('traitements.panel.loading')}</p>}
       {echecInitial && <EtatEchec onRetry={reessayer} focusRetry={apresReprise}>{t('traitements.panel.loadFailed')}</EtatEchec>}
       {vide && <p className="muted">{t('traitements.panel.empty')}</p>}
+      {reprises.length > 0 && (
+        <>
+          <h3 className="panneau-traitements-groupe">{t('traitements.state.resume')}</h3>
+          <p className="muted small">{t('traitements.interrupted.note')}</p>
+          <ul className="traitements-liste">{lignes(reprises)}</ul>
+        </>
+      )}
       {actifs.length > 0 && (
         <>
           <h3 className="panneau-traitements-groupe">{t('traitements.panel.active')}</h3>
-          <ul className="traitements-liste">
-            {actifs.map((tr) => <Ligne key={tr.id} tr={tr} maintenant={now} surOuvrirReunion={surOuvrirReunion}
-                                  surAnnuler={surAnnuler} annulationEnCours={annulation !== null} />)}
-          </ul>
+          <ul className="traitements-liste">{lignes(actifs)}</ul>
         </>
       )}
       {termines.length > 0 && (
         <>
           <h3 className="panneau-traitements-groupe">{t('traitements.panel.recent')}</h3>
-          <ul className="traitements-liste">
-            {termines.map((tr) => <Ligne key={tr.id} tr={tr} maintenant={now} surOuvrirReunion={surOuvrirReunion}
-                                  surAnnuler={surAnnuler} annulationEnCours={annulation !== null} />)}
-          </ul>
+          <ul className="traitements-liste">{lignes(termines)}</ul>
         </>
       )}
       <p className="muted small panneau-traitements-note">{t('traitements.panel.note')}</p>

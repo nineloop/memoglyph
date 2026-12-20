@@ -54,6 +54,27 @@ final class ConfirmationTests: XCTestCase {
         XCTAssertFalse(c.captures[0].projet.contains(jeton))
     }
 
+    func testLaListeRetrouveLesStatutsSansContenuAuLancement() throws {
+        let corps = json(["traitements": [
+            ["id": "j1", "titre": "Point d'avancement", "capture": [
+                "transcription": "pret", "voix": "a_refaire", "compte_rendu": "pret",
+                "meeting_id": "r1", "project_id": "p1", "rapport": "TEXTE BRUT",
+                "depose": 1797600000, "titre_reunion": "Point d’équipe",
+            ]],
+            ["id": "j2", "titre": "Appel", "capture": ["transcription": "transcription", "etape": 2, "etapes": 3]],
+        ]])
+        let liste = try ClientMemoglyph.lireComptes(statut: 200, corps: corps, erreur: nil, jeton: jeton).get()
+        let resultat = try XCTUnwrap(liste.captures[0].capture)
+        XCTAssertEqual(liste.captures[0].depose, Date(timeIntervalSince1970: 1797600000))
+        XCTAssertEqual(liste.captures[0].titreReunion, "Point d’équipe")
+        XCTAssertNil(liste.captures[1].depose)
+        XCTAssertEqual(resultat, .prete(voixARefaire: true, compteRendu: .pret, reunion: "r1", projet: "p1"))
+        XCTAssertEqual(Texte.statutServeur(resultat, .fr).sousTitre, "Compte rendu prêt · Voix à refaire")
+        XCTAssertEqual(Texte.statutServeur(resultat, .en).sousTitre, "Report ready · Voices need retrying")
+        XCTAssertEqual(Texte.statutServeur(try XCTUnwrap(liste.captures[1].capture), .fr).sousTitre, "Transcription · 2/3")
+        XCTAssertFalse(String(describing: liste).contains("TEXTE BRUT"))
+    }
+
     func testListeRefuseeOuIntrouvable() {
         XCTAssertEqual(ClientMemoglyph.lireComptes(statut: 401, corps: nil, erreur: nil, jeton: jeton),
                        .failure(IssueErreur(.jetonRefuse)))

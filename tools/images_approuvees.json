@@ -9,8 +9,20 @@
       "chemin": "docs/assets/screenshots/library-fr.png"
     },
     {
+      "sha256": "afd33f1e7bd7b0e69897ffac334d7057ec2352fc45b31e062123a14760237e7c",
+      "chemin": "docs/assets/screenshots/library-fr.png"
+    },
+    {
       "sha256": "68ef3dd8cae66a563803155840c8db301c946cea8e1dc0d8f8192858f7b02b16",
       "chemin": "docs/assets/screenshots/library.png"
+    },
+    {
+      "sha256": "767bbb5efd11c407bf77ba92d1566a316cb247c88989898b1ba393ffb855017c",
+      "chemin": "docs/assets/screenshots/library.png"
+    },
+    {
+      "sha256": "42563b65d9daeff9ca8e126c31a270c526261d407c4ff048df569d9a4a2f99b2",
+      "chemin": "docs/assets/screenshots/meeting-transcript-fr.png"
     },
     {
       "sha256": "a0cdb08e9fe7427ba162e722a3fc863ad849cedd9e6cf1680e3d130b0f90cf5e",
@@ -21,16 +33,36 @@
       "chemin": "docs/assets/screenshots/meeting-transcript.png"
     },
     {
+      "sha256": "f35d48ce4bc15e3a17a1d0814bcda4fce048c649fd2050f2f08d1f61114b1aae",
+      "chemin": "docs/assets/screenshots/meeting-transcript.png"
+    },
+    {
       "sha256": "0caa0f898450a76d484a8695854198804cf1027aa144becc3f443e9fda41c3ec",
       "chemin": "docs/assets/screenshots/report-citations-fr.png"
+    },
+    {
+      "sha256": "9efc27b5df6138895a762adbc99811a94cfd61c6b9f3a875936a8bf2a9f737bb",
+      "chemin": "docs/assets/screenshots/report-citations-fr.png"
+    },
+    {
+      "sha256": "2d6bab9cca12ecee7587b91c636e767732c7b12785be4094d22ec2e9eaba4804",
+      "chemin": "docs/assets/screenshots/report-citations.png"
     },
     {
       "sha256": "c955949b685c1234d155ebccde0567b40febef61dd0f7e7ab68839e0e6e32e48",
       "chemin": "docs/assets/screenshots/report-citations.png"
     },
     {
+      "sha256": "8a43b0e829df06f5b6eb3f458b08ffe35eb166d181ed0b019eb1583939629470",
+      "chemin": "docs/assets/screenshots/transcribe-fr.png"
+    },
+    {
       "sha256": "db35fd69109d85a461eee16d85b0452fb4083b954b42b4c06b1d4eed76c2670d",
       "chemin": "docs/assets/screenshots/transcribe-fr.png"
+    },
+    {
+      "sha256": "a72ec67867775f6f50a64cb2d7160b9363761e298f979fcaecbdd89b867a6294",
+      "chemin": "docs/assets/screenshots/transcribe.png"
     },
     {
       "sha256": "d1b0216ec241ae0f2e488951b16fe459583611040070393ff123fe34a8aecbda",
@@ -111,6 +143,158 @@
     {
       "sha256": "fb8cf608d6bc6fbd8317de1d446c793053c6c7f743cff60e843b3f36201bf2fb",
       "chemin": "docs/ui/screenshots/reference/desktop/light/15-share.png"
+    },
+    {
+      "sha256": "01a055971af51bff6d7d9c018d5a9384add051bfab4543c0dcc2a2cac36b9979",
+      "chemin": "docs/ui/screenshots/reference/en/desktop/dark/01-transcribe.png"
+    },
+    {
+      "sha256": "4f4f305e38c841115884874ab70730686b2a16c103c912a12c43070d7b2b86c5",
+      "chemin": "docs/ui/screenshots/reference/en/desktop/dark/02-library.png"
+    },
+    {
+      "sha256": "dbc332b8d3fbb40057c6a992bd5d92460179e0c951c9be5ceccae1f13e8007b1",
+      "chemin": "docs/ui/screenshots/reference/en/desktop/dark/03-meeting-report.png"
+    },
+    {
+      "sha256": "07beecbc487a2f2727aab0394e74752fa60443e70ba2ccbe4044a7196367a0ca",
+      "chemin": "docs/ui/screenshots/reference/en/desktop/dark/04-transcript-player.png"
+    },
+    {
+      "sha256": "ef2ddd8d48217fe36fe0f5f9875c7467f37676475d26c7a21ed8859b4395aadf",
+      "chemin": "docs/ui/screenshots/reference/en/desktop/light/00-connexion.png"
+    },
+    {
+      "sha256": "d733509b622938f8fc874415c20ffe45abdac1ba5267936eced7a01b48b32622",
+      "chemin": "docs/ui/screenshots/reference/en/desktop/light/02-library.png"
+    },
+    {
+      "sha256": "c5c4be5e2b3d2b4457bc14a40f1e1037de54af643cf388966ec3bfbc18af3672",
+      "chemin": "docs/ui/screenshots/reference/en/desktop/light/05-search.png"
+    },
+    {
+      "sha256": "567ff52d06e36342b02bf262a7789e4d48dac728307f41c53f25f0faf6aa95ba",
+      "chemin": "docs/ui/screenshots/reference/en/desktop/light/06-assistant.png"
+    },
+    {
+      "sha256": "d811e9b2d36ae40f6f1835ef476139e01dcc6e88d558183e83305faceea0613f",
+      "chemin": "docs/ui/screenshots/reference/en/desktop/light/07-voices.png"
+    },
+    {
+      "sha256": "e89e1756551c05340867bb590f64199d6319f854ea5e59efc8d986850294cfdc",
+      "chemin": "docs/ui/screenshots/reference/en/desktop/light/08-duplicates.png"
+    },
+    {
+      "sha256": "65c6fe357a8c9fc7c82183ca60db175c0e1140e39da5ca8f0957a7e85b70f46b",
+      "chemin": "docs/ui/screenshots/reference/en/desktop/light/09-trash.png"
+    },
+    {
+      "sha256": "12f06bd4aeaf7d42a0f0974c2330aafa7eb6fdc36851e696e5fc696370108a95",
+      "chemin": "docs/ui/screenshots/reference/en/desktop/light/11-versions.png"
+    },
+    {
+      "sha256": "3653fe55717422873ea99b415b0d50cd02a3d5e1296d157649be3438afc296be",
+      "chemin": "docs/ui/screenshots/reference/en/desktop/light/12-information.png"
+    },
+    {
+      "sha256": "8f9dfd5fb89b45aa92c99165864b755b391217c6f3d86a72b13d1934fc5b3826",
+      "chemin": "docs/ui/screenshots/reference/en/desktop/light/13-library-empty.png"
+    },
+    {
+      "sha256": "623019f142daee1a0dddf579c4e0a85f2488254636c3f29f0f1652482a2b7e0d",
+      "chemin": "docs/ui/screenshots/reference/en/desktop/light/15-share.png"
+    },
+    {
+      "sha256": "226a84948d2bd095e4dd6182000461a387eff675904a9e97019e19ed8fa3931d",
+      "chemin": "docs/ui/screenshots/reference/en/mobile/light/01-transcribe.png"
+    },
+    {
+      "sha256": "da0fa004b7691f06bf6a01884b92d5caa3711be96564ecb6ab70459e0fd2a9ad",
+      "chemin": "docs/ui/screenshots/reference/en/mobile/light/02-library.png"
+    },
+    {
+      "sha256": "425407e83a0f3b46ee79fa8943fb4b0a0471c1e75744a244983421c180e28f89",
+      "chemin": "docs/ui/screenshots/reference/en/mobile/light/03-meeting-report.png"
+    },
+    {
+      "sha256": "ae75a56c5d3de6bb25cca0821e20b2652a02a6ecc8b8c26d730bd8e19a43ce56",
+      "chemin": "docs/ui/screenshots/reference/en/mobile/light/04-transcript-player.png"
+    },
+    {
+      "sha256": "b229c891d6417302e9b24427be9224470d9dacdd9d104772214f181103e9a450",
+      "chemin": "docs/ui/screenshots/reference/fr/desktop/dark/01-transcribe.png"
+    },
+    {
+      "sha256": "540eb6e8d4155f6039c2e954fd8f05b0b7fafa9c6f3f2e923e191be80bad4844",
+      "chemin": "docs/ui/screenshots/reference/fr/desktop/dark/02-library.png"
+    },
+    {
+      "sha256": "82c56603b86efd984cbc7da7757ef4723b73742fd03e3a45b6801a7640523fbe",
+      "chemin": "docs/ui/screenshots/reference/fr/desktop/dark/03-meeting-report.png"
+    },
+    {
+      "sha256": "8716a43c463b9648f28deff2456fec3dde7cb5e88d3dd59c1fe6900aaf7c2a08",
+      "chemin": "docs/ui/screenshots/reference/fr/desktop/dark/04-transcript-player.png"
+    },
+    {
+      "sha256": "27b1c74ef76ce330307b96f130530bc606e54185bb9eb280c1935002b177dd41",
+      "chemin": "docs/ui/screenshots/reference/fr/desktop/light/00-connexion.png"
+    },
+    {
+      "sha256": "94e96e6c08d79380d0dc52d61bef310a1a38bf5ac466902f10d691b37088f55c",
+      "chemin": "docs/ui/screenshots/reference/fr/desktop/light/02-library.png"
+    },
+    {
+      "sha256": "733e606b97cc6566cf0f82ce405d0e1d47f79dcab02c7d07e77676f701a2117b",
+      "chemin": "docs/ui/screenshots/reference/fr/desktop/light/05-search.png"
+    },
+    {
+      "sha256": "c696cdab38ced5acc8ac6e78c9a34ba78ffaa7d8daa508e79024be54826c3edf",
+      "chemin": "docs/ui/screenshots/reference/fr/desktop/light/06-assistant.png"
+    },
+    {
+      "sha256": "be9472909a556d925ca7b3bc4661502f2ed70d67db9652d5b70235b766b2b56b",
+      "chemin": "docs/ui/screenshots/reference/fr/desktop/light/07-voices.png"
+    },
+    {
+      "sha256": "bd18d41fbad4f58a8cd0c62fb63f6c52450064681a2b1c41a4c20027387c0e54",
+      "chemin": "docs/ui/screenshots/reference/fr/desktop/light/08-duplicates.png"
+    },
+    {
+      "sha256": "96f22c9b263eb25054cc6b511407bf7d1b7de04dce179fd80cfd3042211b76e2",
+      "chemin": "docs/ui/screenshots/reference/fr/desktop/light/09-trash.png"
+    },
+    {
+      "sha256": "9bedaf94bc24247093df8fbf908902913821cc7ba7c9629cb74f3a869ff79a58",
+      "chemin": "docs/ui/screenshots/reference/fr/desktop/light/11-versions.png"
+    },
+    {
+      "sha256": "4b48b4f2a6d0aa833335b42dd7f06f13829fa7338ccc183c7962dda886766360",
+      "chemin": "docs/ui/screenshots/reference/fr/desktop/light/12-information.png"
+    },
+    {
+      "sha256": "447bd2fd309cae3860a851d84a5303e4a7234732456004855c945605bc38fb8a",
+      "chemin": "docs/ui/screenshots/reference/fr/desktop/light/13-library-empty.png"
+    },
+    {
+      "sha256": "d76b2acffd7c2fb1365831df25da86b1f0ebc4efaffacbc7097abd0c94905bbd",
+      "chemin": "docs/ui/screenshots/reference/fr/desktop/light/15-share.png"
+    },
+    {
+      "sha256": "ae04cb371ec53e3298fc2ef253336a33b41669478a7c6b4700ef1fce74546de3",
+      "chemin": "docs/ui/screenshots/reference/fr/mobile/light/01-transcribe.png"
+    },
+    {
+      "sha256": "083f6a92eba57e5020a2f386029128076e7a8ef0298b9bc3765abc9dcc5eaa06",
+      "chemin": "docs/ui/screenshots/reference/fr/mobile/light/02-library.png"
+    },
+    {
+      "sha256": "5a373bde85fe872a6f686895a8b5114b0b065619f0e35a759fd8a300612426b7",
+      "chemin": "docs/ui/screenshots/reference/fr/mobile/light/03-meeting-report.png"
+    },
+    {
+      "sha256": "2ebd06c2719037619a6448335fb078a3bbbc938d4b2196342daf9cbdbe118cdf",
+      "chemin": "docs/ui/screenshots/reference/fr/mobile/light/04-transcript-player.png"
     },
     {
       "sha256": "f560941cdf676ffb7f21322819ac907af998517af03a5639291ecb028ea66992",

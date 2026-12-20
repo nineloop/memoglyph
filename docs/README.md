@@ -1,7 +1,7 @@
 # `docs/` — index
 
-Deux catégories, à ne pas confondre. La **source de vérité** de l'architecture
-reste le **code**, puis [../SPEC.md](../SPEC.md) et [../README.fr.md](../README.fr.md).
+Cet index présente le guide d’utilisation et la documentation technique.
+Le code reste la référence pour l’architecture.
 
 ## Guide d'utilisation et de référence
 
@@ -10,7 +10,7 @@ Le détail que le [README](../README.fr.md) ne répète pas : une ligne par suje
 | Fichier | Sujet |
 |---|---|
 | [fonctionnalites.md](fonctionnalites.md) | Ce que fait Memoglyph, état du projet, exemples d'usage, parcours produit |
-| [installation.md](installation.md) | Prérequis, démarrage, arrêt et relance, mode réseau local, modèles, diarisation |
+| [installation.md](installation.md) | Prérequis, démarrage, arrêt et relance, mise à jour, mode réseau local, modèles, diarisation |
 | [comptes-et-partage.md](comptes-et-partage.md) | Connexion, comptes, attribution de la bibliothèque, protections de l'API |
 | [limites.md](limites.md) | Limites connues |
 | [overview.md](overview.md) | Aperçu en anglais : questions et réponses courtes sur ce que fait Memoglyph |
@@ -29,30 +29,28 @@ Documents décrivant un mécanisme *actuel* du produit. À maintenir avec le cod
 
 | Fichier | Sujet | Note |
 |---|---|---|
-| [REPORT_TEMPLATES.md](REPORT_TEMPLATES.md) | Choix du gabarit de CR par genre, de bout en bout | La **sélection du genre** (type du profil d'abord, définitions, garde-fou du sport) décrit le code actuel ; le contrat de génération de production est désormais le pipeline riche par strates ([../SPEC.md §12bis](../SPEC.md)), pas seulement l'ancien `make_report`. |
+| [REPORT_TEMPLATES.md](REPORT_TEMPLATES.md) | Choix du gabarit de CR par genre, de bout en bout | Contrat du point d’entrée `report.make_report`. Voir le [parcours de rédaction](fonctionnalites.md) depuis une réunion. |
 | [STATUTS_GENERATION.md](STATUTS_GENERATION.md) | Les 4 statuts de génération (`PASS_DIRECT` / `PASS_REPAIRED` / `PASS_RETRY` / `FAIL`) | Courant |
 | [manual-release-smoke.md](manual-release-smoke.md) | Checklist manuelle de smoke avant release | Vivant |
 | [corpus-demo.md](corpus-demo.md) | Corpus de démo public (AMI, CC BY 4.0) : contenu, récupération vérifiée, attribution | Courant |
 
-## FinOps — référence courante (implémenté en V1)
+## Suivi des usages et des coûts
 
-Le suivi local d'usage & coût IA est **livré et accepté** (V1 ;
-magasin séparé `usage.db`). Ces documents décrivent le mécanisme *actuel* ; à
-maintenir avec le code.
+Memoglyph enregistre localement l’usage et les coûts des modèles dans `usage.db`.
 
 | Fichier | Sujet | Note |
 |---|---|---|
-| [finops-pricing.md](finops-pricing.md) | Provenance & ratification des tarifs, hypothèses de coût local | Courant |
+| [finops-pricing.md](finops-pricing.md) | Sources des tarifs et hypothèses de coût local | Courant |
 | [finops-usage-daily.md](finops-usage-daily.md) | Agrégat dérivé `usage_daily` + API de lecture bornée projet | Courant |
 
-## Mécanismes livrés récemment
+## Compagnon, serveur MCP et faits de la réunion
 
 Le compagnon de capture (bêta), le serveur MCP et les faits de la réunion (expérimental).
 
 | Fichier | Sujet | Note |
 |---|---|---|
-| [compagnon-capture.md](compagnon-capture.md) | Compagnon de barre de menus : capture d'une visio ou d'un replay, envoi à Memoglyph | Livré en bêta, macOS seulement ; spécification d'origine |
-| [mcp.md](mcp.md) | Serveur MCP en lecture seule : lancement, outils, garanties (portée du compte, jamais d'ultra-confidentiel, aucune écriture) | Livré |
+| [compagnon-capture.md](compagnon-capture.md) | Compagnon de barre de menus : capture d'une visio ou d'un replay, envoi à Memoglyph | Bêta, macOS uniquement |
+| [mcp.md](mcp.md) | Serveur MCP en lecture seule : lancement, outils, garanties (portée du compte, règles de l’ultra-confidentiel, lecture seule) | Livré |
 | [ecl.md](ecl.md) | Faits de la réunion (ECL) : décisions, actions, problèmes et chiffres d'une réunion, ancrés sur leur citation | Livré, expérimental et désactivé par défaut (`MEMOGLYPH_FAITS=1`) |
 
 Les captures d'écran de référence de l'interface vivent sous `ui/screenshots/reference/`

@@ -227,12 +227,7 @@ def test_les_prerequis_sont_associes_par_CHEMIN_et_non_par_position(tmp_path) ->
 # ---------- Motif nº3 : aucune sortie de secours muette ----------
 
 def test_zero_test_execute_n_est_PAS_un_succes(monkeypatch, capsys) -> None:
-    """`return 0` après zéro test était indiscernable de « tout est passé ».
-
-    Reproduit sur un clone frais avec les modules rendus inimportables :
-    EXIT=0. Un portail qui rend « succès » sans avoir rien exécuté n'est pas
-    un portail — et `make test-ml` est présenté comme LE point d'entrée des
-    tests sur vrais modèles dans docs/developpement.md et AGENTS.md.
+    """`make test-ml` renvoie un code d’échec quand aucun test ne s’exécute.
     """
     monkeypatch.setattr(
         run_ml_tests, "runtime_preflight",

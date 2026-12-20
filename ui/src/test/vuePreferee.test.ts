@@ -7,10 +7,8 @@ import { VUES } from '../lib/urlState'
 /**
  * La reprise, testée SANS React — même partage que `urlState.test.ts`.
  *
- * Ce fichier vérifie la DÉCISION et le stockage. Que l'application s'ouvre
- * réellement là où ils disent est vérifié dans `App.test.tsx` : c'est un autre
- * défaut possible, et le piège explicite de ce lot — une préférence peut être
- * écrite correctement sans que sa lecture soit branchée nulle part.
+ * Ce fichier vérifie le choix de la vue et son stockage. `App.test.tsx`
+ * vérifie que l’application relit la préférence au démarrage.
  */
 const CLE = 'memoglyph.vue'
 

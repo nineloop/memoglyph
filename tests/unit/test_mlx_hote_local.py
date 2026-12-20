@@ -51,7 +51,8 @@ def test_l_hote_du_moteur_l_emporte_sur_la_configuration(monkeypatch) -> None:
 
 def test_les_fournisseurs_cloud_restent_cloud_et_whisper_reste_local(monkeypatch) -> None:
     monkeypatch.setattr(config, "MLX_HOST", "127.0.0.1")
-    assert [p for p in llm.FOURNISSEURS if llm.est_local(p)] == ["mlx"]
+    # inkling tourne dans le processus : local quel que soit MLX_HOST.
+    assert [p for p in llm.FOURNISSEURS if llm.est_local(p)] == ["mlx", "inkling"]
     # La transcription locale tourne dans le processus : aucun hôte n'entre en jeu.
     monkeypatch.setattr(config, "MLX_HOST", "10.20.30.40")
     assert stt.est_local("whisper") and not stt.est_local("mistral")

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { LibraryItem } from '../api'
+import type { AppConfig, LibraryItem } from '../api'
 import { archiveTranscript, getArchivePlan, getConfig, getTranscript, porteeDocument, updateSensitivity } from '../api'
 import { libelleProjet } from '../lib/libelleProjet'
-import { displayMeetingTitle, type Reunion } from '../lib/meetings'
-import { reservesDe, type Reserve } from '../lib/reserves'
+import { displayMeetingTitle, voixARefaire, type Reunion } from '../lib/meetings'
+import { raisonDiarisation, reservesDe, type Reserve } from '../lib/reserves'
 import { Icon } from './Icon'
 import { ReportView } from './ReportView'
 import { TranscriptReader } from './TranscriptReader'
@@ -14,6 +14,9 @@ import { Badge } from '../design/primitives'
 import { useLang } from '../lib/langContext'
 import { useConfirmer } from '../design/Confirmation'
 import { phraseDErreur } from '../lib/erreurs'
+import { useCloudUltra } from '../lib/cloudUltra'
+import { aideContexteCompteRendu, configCompteRendu, REFUS_CONTEXTE_COMPTE_RENDU } from '../lib/contexteCompteRendu'
+import { fournisseursConnus } from '../lib/fournisseurs'
 import { pluralKey } from '../lib/i18n'
 import type { Lang, Traduire } from '../lib/i18n'
 import { formaterInstant, formaterJour } from '../lib/dates'
@@ -24,6 +27,8 @@ import { EclFaits } from './EclFaits'
 import { RegenererCompteRendu } from './RegenererCompteRendu'
 import { ONGLETS_REUNION, type OngletReunion } from '../lib/urlState'
 import { useBarreOnglets } from '../lib/barreOnglets'
+import type { RelanceVoix } from '../lib/useRelanceVoix'
+import { typeDuCompteRendu } from '../lib/typesReunion'
 
 type Props = {
   reunion: Reunion
@@ -36,6 +41,8 @@ type Props = {
   /** Fil d'Ariane et flèches précédente/suivante, fournis par la Bibliothèque. */
   ariane?: ReactNode
   navigation?: ReactNode
+  relanceVoix?: RelanceVoix
+  typeProjet?: string | null
 }
 const ONGLETS = ONGLETS_REUNION
 type MeetingTab = OngletReunion
@@ -76,6 +83,21 @@ function formatVersion(item: LibraryItem, t: Traduire, lang: Lang): string {
 function documentLabel(item: LibraryItem, t: Traduire, lang: Lang): string {
   const kind = item.type === 'report' ? t('common.docKind.report') : t('common.docKind.transcript')
   return `${kind} · ${formatVersion(item, t, lang)} · ${item.name}`
+}
+
+function RefusContexteDansInfo({ config, ultra, lectureSeule }: {
+  config: AppConfig | null; ultra: boolean; lectureSeule: boolean
+}) {
+  const { t } = useLang()
+  const cloudUltra = useCloudUltra()
+  const aide = lectureSeule ? undefined
+    : aideContexteCompteRendu(config ? fournisseursConnus(configCompteRendu(config)) : null, ultra, cloudUltra)
+  return (
+    <>
+      <p>{t('job.step.error.contextExceeded')}</p>
+      {aide && <p>{t(aide)}</p>}
+    </>
+  )
 }
 
 /**
@@ -135,7 +157,7 @@ function memeNom(titre: string, source: string): boolean {
 }
 
 export function MeetingView({
-  reunion, onBack, onVoirDoublons, onChanged, initialTab, onTabChange, ariane, navigation,
+  reunion, onBack, onVoirDoublons, onChanged, initialTab, onTabChange, ariane, navigation, relanceVoix, typeProjet,
 }: Props) {
   const { t, lang } = useLang()
   const confirmer = useConfirmer()
@@ -144,6 +166,7 @@ export function MeetingView({
   const { lectureSeule, peutPartager } = usePartage()
   const [partageOuvert, setPartageOuvert] = useState(false)
   const hasReport = reunion.comptesRendus.length > 0
+  const voixManquantes = voixARefaire(reunion)
   // L'onglet vient de l'URL s'il y est, sinon du contenu disponible.
   const [tab, setTabInterne] = useState<MeetingTab>(
     (ONGLETS as readonly string[]).includes(initialTab ?? '')
@@ -153,11 +176,11 @@ export function MeetingView({
   // Les faits de la réunion sont une option (`/api/config`, `faits`) : tant qu'elle n'est pas
   // dite activée — configuration en cours de lecture ou illisible comprise —, l'onglet
   // « Faits » n'existe pas, et un lien qui y mène ouvre l'onglet par défaut.
-  const [faitsActives, setFaitsActives] = useState(false)
+  const [config, setConfig] = useState<AppConfig | null>(null)
+  const faitsActives = config?.faits === true
   useEffect(() => {
     let courant = true
-    getConfig().then((config) => { if (courant) setFaitsActives(config.faits === true) })
-      .catch(() => { if (courant) setFaitsActives(false) })
+    getConfig().then((chargee) => { if (courant) setConfig(chargee) }).catch(() => {})
     return () => { courant = false }
   }, [])
   const ongletVisible: MeetingTab = tab === 'faits' && !faitsActives ? (hasReport ? 'cr' : 'transcript') : tab
@@ -199,9 +222,14 @@ export function MeetingView({
   const [error, setError] = useState('')
   // Sensibilité de la réunion : lue sur le transcript retenu (source de vérité),
   // modifiable dans l'onglet Informations. MÉTADONNÉE — aucun effet exécution.
-  const [sensibilite, setSensibilite] = useState('standard')
+  const [sensibilite, setSensibilite] = useState(() => normaliserSensibilite(reunion.sensibilite))
   const [capture, setCapture] = useState<Capture | null>(null)
   const [erreurCR, setErreurCR] = useState('')
+  const [lectureErreurCR, relireErreurCR] = useState(0)
+  const finDuCompteRendu = useCallback((refusContexte: boolean) => {
+    if (refusContexte || erreurCR === REFUS_CONTEXTE_COMPTE_RENDU) relireErreurCR((lecture) => lecture + 1)
+  }, [erreurCR])
+  const contexteDepassePourTranscript = activeTranscript === reunion.retenu.name && erreurCR === REFUS_CONTEXTE_COMPTE_RENDU
   const [sensibiliteEnCours, setSensibiliteEnCours] = useState(false)
   const [beginReport, isCurrentReport, invalidateReport] = useLatestRequest()
   const [beginMetas, isCurrentMetas, invalidateMetas] = useLatestRequest()
@@ -261,7 +289,10 @@ export function MeetingView({
   }, [activeReport, beginReport, invalidateReport, isCurrentReport, porteeDe, t, lang])
 
   useEffect(() => {
-    const missing = documents.filter((item) => (item.warnings || 0) > 0 && !(item.name in metas))
+    const missing = documents.filter((item) => {
+      if (item.name in metas || (voixManquantes && item.name === reunion.retenu.name)) return false
+      return item.warnings > 0 || (voixManquantes && item.type !== 'report')
+    })
     if (!missing.length) { invalidateMetas(); return }
     const request = beginMetas()
     Promise.all(missing.map((item) =>
@@ -276,7 +307,7 @@ export function MeetingView({
       if (Object.keys(additions).length) setMetas((current) => ({ ...current, ...additions }))
     })
     return () => invalidateMetas(request)
-  }, [beginMetas, documents, invalidateMetas, isCurrentMetas, metas])
+  }, [beginMetas, documents, invalidateMetas, isCurrentMetas, metas, reunion.retenu.name, voixManquantes])
 
   // La sensibilité est celle de la RÉUNION : le niveau effectif que le serveur applique à
   // toutes ses versions (`sensitivity_effective`), lu par le transcript retenu. Le niveau
@@ -288,12 +319,13 @@ export function MeetingView({
         if (!vivant) return
         setSensibilite(normaliserSensibilite(detail.sensitivity_effective ?? detail.meta?.sensitivity))
         setCapture(lireCapture(detail.meta?.capture))
+        if (voixManquantes) setMetas((current) => ({ ...current, [reunion.retenu.name]: detail.meta || {} }))
         const cause = detail.meta?.report_error
         setErreurCR(typeof cause === 'string' ? cause : '')
       })
       .catch(() => { /* lecture best-effort : le défaut « standard » tient */ })
     return () => { vivant = false }
-  }, [reunion.retenu.name, reunion.retenu.project_id])
+  }, [reunion.retenu.name, reunion.retenu.project_id, voixManquantes, lectureErreurCR])
 
   async function changerSensibilite(valeur: string) {
     const precedent = sensibilite
@@ -319,10 +351,22 @@ export function MeetingView({
     const out: Reserve[] = []
     for (const item of documents) {
       const meta = metas[item.name]
-      if (meta) out.push(...reservesDe(documentLabel(item, t, lang), meta, t))
+      if (meta) {
+        out.push(...reservesDe(
+          documentLabel(item, t, lang),
+          voixManquantes ? { ...meta, diarization_error: undefined } : meta,
+          t,
+        ))
+      }
     }
     return out
-  }, [documents, metas, t, lang])
+  }, [documents, metas, t, lang, voixManquantes])
+  const voixEnAttente = relanceVoix?.attente === 'en_attente'
+  const voixEnCours = relanceVoix?.attente === 'en_cours'
+  const voixActives = voixEnAttente || voixEnCours
+  const raisonVoix = relanceVoix?.raison || raisonDiarisation(metas[reunion.retenu.name])
+    || t('meeting.voices.withoutSpeakers')
+  const explicationVoix = !lectureSeule && reunion.relanceVoixIndisponible !== 'voices.redo.readOnly'
 
   // En lecture, l'en-tête plein poussait le premier mot du
   // document sous la ligne de flottaison. Il s'efface alors en une barre.
@@ -459,6 +503,28 @@ export function MeetingView({
 
       {error && <p className="error banner" role="alert"><Icon name="error" /> {error}</p>}
 
+      <div role="status" aria-atomic="true">
+        {!voixManquantes && relanceVoix?.terminee && (
+          <span className="sr-only">{t('meeting.voices.done')}</span>
+        )}
+        {voixManquantes && (
+          <aside className="warn banner meeting-voices-banner">
+            <Icon name={voixEnCours ? 'processing' : voixEnAttente ? 'clock' : 'voices'}
+                  className={voixEnCours ? 'indicateur-rotation' : ''} />
+            <div className="meeting-voices-message">
+              <strong>{t(voixEnCours ? 'meeting.voices.running' : voixEnAttente
+                ? 'meeting.voices.waiting' : 'meeting.voices.redo')}</strong>
+              {!voixActives && explicationVoix && <p>{raisonVoix}</p>}
+            </div>
+            {!voixActives && explicationVoix && relanceVoix?.lancer && (
+              <button type="button" className="btn" onClick={relanceVoix.lancer}>
+                <Icon name="refresh" /> {t('meeting.voices.retry')}
+              </button>
+            )}
+          </aside>
+        )}
+      </div>
+
       {reunion.avertissements > 0 && (
         <aside className="meeting-reserves" aria-label={t('meeting.reserves.aria')}>
           <button type="button" aria-expanded={reservesOpen} onClick={() => setReservesOpen((value) => !value)}>
@@ -517,6 +583,8 @@ export function MeetingView({
                   ouvertInitial
                   sansHorodatage={sansHorodatage}
                   demandeOuverture={demandeCR}
+                  contexteCompteRenduDepasse={contexteDepassePourTranscript}
+                  surEtatFinal={finDuCompteRendu}
                   surTermine={(nouveau) => { setASelectionner(nouveau); onChanged?.() }}
                 />
               )}
@@ -543,9 +611,13 @@ export function MeetingView({
                     <RegenererCompteRendu
                       name={activeTranscript}
                       documentScope={porteeDe(activeTranscript)}
+                      typeProjet={typeProjet}
+                      typeRapport={typeDuCompteRendu(metas[activeReport])}
                       ultra={sensibilite === 'ultra_confidential'}
                       sansHorodatage={sansHorodatage}
                       demandeOuverture={demandeCR}
+                      contexteCompteRenduDepasse={contexteDepassePourTranscript}
+                      surEtatFinal={finDuCompteRendu}
                       surTermine={(nouveau) => { setASelectionner(nouveau); onChanged?.() }}
                     />
                   )}
@@ -573,6 +645,7 @@ export function MeetingView({
           <TranscriptReader
             name={activeTranscript}
             documentScope={porteeDe(activeTranscript)}
+            revision={reunion.transcripts.find((item) => item.name === activeTranscript)?.modified}
             title={title}
             onBack={onBack}
             hideBack
@@ -660,7 +733,11 @@ export function MeetingView({
             <div><dt>{t('meeting.fact.duration')}</dt><dd>{reunion.duree || t('common.notProvided')}</dd></div>
             <div><dt>{t('meeting.fact.language')}</dt><dd>{reunion.langue?.toUpperCase() || t('common.notProvided')}</dd></div>
             {erreurCR && (
-              <div><dt>{t('meeting.info.reportError')}</dt><dd role="note">{erreurCR}</dd></div>
+              <div><dt>{t('meeting.info.reportError')}</dt><dd role="note">
+                {erreurCR === REFUS_CONTEXTE_COMPTE_RENDU
+                  ? <RefusContexteDansInfo config={config} ultra={sensibilite === 'ultra_confidential'} lectureSeule={lectureSeule} />
+                  : erreurCR}
+              </dd></div>
             )}
             {capture && (
               <div><dt>{t('meeting.info.capture')}</dt><dd>
